@@ -232,17 +232,17 @@ export async function persistLog(date, content, accountId = 'default') {
   const safeAccountId = accountId || 'default';
   const logKey = getAccountLogKey(cleanDate, safeAccountId);
   unmarkSessionAsDeleted(cleanDate, safeAccountId);
-  
+
   // If an existing log exists and is being edited, save a revision backup first
   try {
     const existing = localStorage.getItem(logKey);
     if (existing && existing !== content) {
       await saveLogRevisionBackup(cleanDate, existing, safeAccountId);
     }
-  } catch (e) {}
+  } catch (e) { }
 
   const tauriRes = await safeTauriInvoke("save_log", { date: cleanDate, content, accountId: safeAccountId });
-  
+
   try {
     localStorage.setItem(logKey, content);
   } catch (e) {
@@ -386,7 +386,7 @@ export async function saveScreenshotsToStorage(date, screenshots, accountId = 'd
 
   for (const img of screenshots) {
     if (!img || !img.filename || !img.dataUrl) continue;
-    
+
     // In Tauri, save directly to disk
     if (isTauriEnvironment()) {
       await safeTauriInvoke("save_screenshot", {
@@ -415,7 +415,7 @@ export async function deleteScreenshotFromStorage(date, filename, accountId = 'd
 
   try {
     localStorage.removeItem(`trading_img_${cleanDate}_${filename}`);
-  } catch (e) {}
+  } catch (e) { }
 }
 
 /**
@@ -551,7 +551,7 @@ export async function restoreBackupSnapshot(snapshot) {
  */
 export async function uploadToGoogleDrive(accessToken, folderId, snapshotData) {
   if (!accessToken) throw new Error("Google OAuth Access Token is required.");
-  
+
   const metadata = {
     name: `HammerPro_Backup_${new Date().toISOString().slice(0, 10)}.json`,
     mimeType: 'application/json'
@@ -598,7 +598,7 @@ export async function persistAccountsConfig(accountsList) {
   const json = JSON.stringify(accountsList);
   try {
     localStorage.setItem('hammer_user_accounts', json);
-  } catch (e) {}
+  } catch (e) { }
   await safeTauriInvoke("save_accounts_config", { jsonContent: json });
 }
 
@@ -614,11 +614,11 @@ export async function retrieveAccountsConfig() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           try {
             localStorage.setItem('hammer_user_accounts', raw);
-          } catch (e) {}
+          } catch (e) { }
           return parsed;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   try {
@@ -629,7 +629,7 @@ export async function retrieveAccountsConfig() {
         return parsed;
       }
     }
-  } catch (e) {}
+  } catch (e) { }
 
   return null;
 }

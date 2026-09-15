@@ -248,9 +248,7 @@ export default function App() {
               onAddScreenshots={state.handleInlineScreenshotSelect}
               onDeleteScreenshot={state.handleDeleteSessionScreenshot}
               onOpenLightbox={(img) => state.setActiveLightboxImg(img)}
-              journalNotes={state.journalNotes}
-              setJournalNotes={state.setJournalNotes}
-              onSaveJournalNotes={state.handleSaveJournalNotes}
+              archivedJournalNote={state.archivedJournalNote}
               editingSessionLog={state.editingSessionLog}
               setEditingSessionLog={state.setEditingSessionLog}
               onSaveEditedSessionLog={state.handleSaveEditedSessionLog}

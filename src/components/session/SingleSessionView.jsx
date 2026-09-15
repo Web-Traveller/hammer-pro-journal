@@ -64,9 +64,7 @@ export function SingleSessionView({
   onAddScreenshots,
   onDeleteScreenshot,
   onOpenLightbox,
-  journalNotes,
-  setJournalNotes,
-  onSaveJournalNotes,
+  archivedJournalNote,
   editingSessionLog,
   setEditingSessionLog,
   onSaveEditedSessionLog,
@@ -577,7 +575,7 @@ export function SingleSessionView({
               className={`tab-btn ${sessionTab === 'journal' ? 'active' : ''}`}
               onClick={() => setSessionTab('journal')}
             >
-              <BookOpen size={15} style={{ verticalAlign: 'middle', marginRight: '4px' }} /> Session Journal
+              <BookOpen size={15} style={{ verticalAlign: 'middle', marginRight: '4px' }} /> Session Highlights
             </button>
             <button 
               className={`tab-btn ${sessionTab === 'raw' ? 'active' : ''}`}
@@ -930,7 +928,7 @@ export function SingleSessionView({
             </div>
           )}
 
-          {/* TAB 5: SESSION JOURNAL */}
+          {/* TAB 5: SESSION HIGHLIGHTS (best/worst trades + read-only archived notes) */}
           {sessionTab === 'journal' && (
             <div>
               <div className="journal-highlight-grid">
@@ -967,24 +965,19 @@ export function SingleSessionView({
                 </div>
               </div>
 
-              <div className="card">
-                <div className="card-top" style={{ marginBottom: '0.75rem' }}>
-                  <span className="card-title" style={{ fontSize: '1rem', color: 'var(--text-main)', fontWeight: 700 }}>
-                    Session Notes &amp; Market Reflections ({sessionDate})
-                  </span>
+              {archivedJournalNote && (
+                <div className="card" style={{ marginTop: '0.75rem' }}>
+                  <div className="card-top" style={{ marginBottom: '0.5rem' }}>
+                    <span className="card-title" style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 700 }}>
+                      Archived Session Notes ({sessionDate}) — read-only
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.85rem', color: 'var(--text-main)', whiteSpace: 'pre-wrap' }}>
+                    {archivedJournalNote}
+                  </div>
                 </div>
-                <textarea
-                  value={journalNotes}
-                  onChange={(e) => setJournalNotes(e.target.value)}
-                  placeholder="Write down your session reflections, strategy execution notes, market conditions, or trader mindset lessons here..."
-                  style={{ minHeight: '180px' }}
-                ></textarea>
-                <div style={{ marginTop: '0.75rem' }}>
-                  <button className="btn" onClick={onSaveJournalNotes}>
-                    <Save size={16} /> Save Session Journal
-                  </button>
-                </div>
-              </div>
+              )}
+
             </div>
           )}
 

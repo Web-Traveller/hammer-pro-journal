@@ -20,6 +20,7 @@ import {
   loadSettingsFromStorage,
   getDeletedSessionsTombstones,
   markSessionAsDeleted,
+  unmarkSessionAsDeleted,
   retrieveAccountsConfig,
   persistAccountsConfig
 } from './storageService.js';
@@ -33,7 +34,7 @@ import {
   listSessionScreenshotsFromCloud
 } from './r2StorageService.js';
 import { parseLogFile } from '../parser.js';
-import { computeContentHash } from '../utils/checksum.js';
+import { computeContentHash, computeLogsFingerprint } from '../utils/checksum.js';
 import { APP_VERSION } from '../version.js';
 
 const AUTH_STORAGE_KEY = 'hammer_user_profile';
@@ -53,8 +54,24 @@ export function subscribeSyncStatus(listener) {
 function notifySyncStatus(status, message = '', extra = {}) {
   const payload = { status, message, timestamp: Date.now(), ...extra };
   syncListeners.forEach(fn => {
-    try { fn(payload); } catch (e) {}
+    try { fn(payload); } catch (e) { }
   });
+}
+
+/**
+ * Build the cloud tombstone list for the master snapshot from local tombstones:
+ * { [dateStr]: { deletedAt } }. Rebuilt on every push so deletions propagate
+ * across devices and survive until expiry (14d retention, same as local).
+ */
+function buildDeletedSessionsPayload(accountId) {
+  const out = {};
+  try {
+    const map = getDeletedSessionsTombstones(accountId);
+    for (const [d, info] of Object.entries(map || {})) {
+      out[d] = { deletedAt: (info && info.deletedAt) || Date.now() };
+    }
+  } catch (e) { }
+  return out;
 }
 
 /**
@@ -313,7 +330,7 @@ export async function signUpUser(arg1, arg2, arg3, options = {}) {
   };
 
   saveActiveUserProfile(newProfile);
-  try { await syncUserAccounts(user.id); } catch (e) {}
+  try { await syncUserAccounts(user.id); } catch (e) { }
   return newProfile;
 }
 
@@ -393,7 +410,7 @@ export async function signInUser(email, password) {
   };
 
   saveActiveUserProfile(profile);
-  try { await syncUserAccounts(user.id); } catch (e) {}
+  try { await syncUserAccounts(user.id); } catch (e) { }
   return profile;
 }
 
@@ -403,7 +420,7 @@ export async function signInUser(email, password) {
 export async function signOutUser() {
   try {
     await supabase.auth.signOut();
-  } catch (e) {}
+  } catch (e) { }
   saveActiveUserProfile(null);
   notifySyncStatus('local_only', 'Signed out. Working in local offline mode.');
 }
@@ -501,7 +518,7 @@ export async function fetchOnDemandSessionScreenshots(sessionDate, accountId = '
       if (master?.sessions?.[sessionDate]?.screenshotsKeys) {
         screenshotKeys = master.sessions[sessionDate].screenshotsKeys.map(k => typeof k === 'string' ? k : (k?.key || ''));
       }
-    } catch (e) {}
+    } catch (e) { }
 
     // 2. Query R2 screenshot directory prefix directly if keys are missing
     if (screenshotKeys.length === 0) {
@@ -614,8 +631,10 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         const allLocalLogs = { ...diskLogs, ...(options.explicitLogs || {}) };
         const localDates = Object.keys(allLocalLogs).sort();
 
-        // Compute cryptographic SHA-256 hash of this account's local state
-        const localFingerprint = await computeContentHash(JSON.stringify(allLocalLogs));
+        // Compute DETERMINISTIC SHA-256 fingerprint (sorted keys — stable across
+        // Rust HashMap / filesystem iteration order). Previously JSON.stringify
+        // on an unsorted object made the fast-path miss on every run.
+        const localFingerprint = await computeLogsFingerprint(allLocalLogs);
 
         // Fetch remote snapshot fingerprint from Supabase user_accounts table
         let remoteHash = null;
@@ -635,7 +654,9 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         }
 
         // FAST PATH: If remote hash matches local fingerprint and we have logs, skip all R2 requests!
-        if (!options.explicitLogs && remoteHash && remoteHash === localFingerprint && localDates.length > 0) {
+        // Media-only changes (screenshots) don't alter the log fingerprint, so callers
+        // can pass { skipFastPath: true } to force a delta push for those.
+        if (!options.explicitLogs && !options.skipFastPath && remoteHash && remoteHash === localFingerprint && localDates.length > 0) {
           profile.lastSyncTimestamp = Date.now();
           saveActiveUserProfile(profile, false);
           notifySyncStatus('synced', 'All sessions synced across devices!', {
@@ -655,15 +676,54 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         let syncedNewLogs = false;
         const tombstones = getDeletedSessionsTombstones(safeAccountId);
         const updatedLocalLogs = { ...allLocalLogs };
-        
+
         // Clean any tombstoned session from local logs
         for (const delDate of Object.keys(tombstones)) {
           delete updatedLocalLogs[delDate];
         }
 
         // A. Pull Master Snapshot from Cloudflare R2 for this specific account
+        // Retained in scope so STEP 2 can do delta-only uploads (skip unchanged sessions).
+        let cloudSnapshot = null;
         try {
-          const cloudSnapshot = await downloadMasterSnapshot(profile.id, safeAccountId);
+          cloudSnapshot = await downloadMasterSnapshot(profile.id, safeAccountId);
+
+          // Cross-device delete propagation: merge the cloud tombstone list into
+          // local tombstones BEFORE pulling, so a session deleted on another device
+          // is dropped here instead of being re-uploaded (resurrected) by STEP 2.
+          // Only explicitly-listed dates are removed — local sessions merely absent
+          // from an older snapshot are never touched.
+          const remoteDeleted = (cloudSnapshot && cloudSnapshot.deletedSessions) || {};
+          for (const delDate of Object.keys(remoteDeleted)) {
+            if (!tombstones[delDate]) {
+              markSessionAsDeleted(delDate, null, safeAccountId);
+              tombstones[delDate] = {
+                deletedAt: (remoteDeleted[delDate] && remoteDeleted[delDate].deletedAt) || Date.now(),
+                expiresAt: Date.now() + 14 * 24 * 60 * 60 * 1000
+              };
+            }
+            delete updatedLocalLogs[delDate];
+          }
+
+          // Un-delete convergence: if the cloud snapshot affirmatively carries a
+          // session (with log key) that we tombstoned, AND the snapshot is newer
+          // than our tombstone, someone re-imported it after our delete — drop the
+          // local tombstone so the pull below restores it. Stale snapshots (older
+          // than the tombstone) or silent omissions never trigger this.
+          try {
+            const snapTime = new Date(cloudSnapshot.updatedAt).getTime();
+            if (cloudSnapshot.sessions && !isNaN(snapTime)) {
+              for (const sDate of Object.keys(cloudSnapshot.sessions)) {
+                const ts = tombstones[sDate];
+                const entry = cloudSnapshot.sessions[sDate];
+                if (ts && !remoteDeleted[sDate] && entry && entry.r2LogKey && snapTime > (ts.deletedAt || 0)) {
+                  unmarkSessionAsDeleted(sDate, safeAccountId);
+                  delete tombstones[sDate];
+                }
+              }
+            }
+          } catch (e) { }
+
           if (cloudSnapshot && cloudSnapshot.sessions) {
             for (const sDate of Object.keys(cloudSnapshot.sessions)) {
               if (tombstones[sDate]) continue; // Never re-pull deleted session
@@ -730,7 +790,9 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         const rowsToUpsert = [];
         const hasAccountCol = await checkHasAccountIdColumn();
 
-        for (const dateStr of combinedDates) {
+        // Per-date push body extracted as a closure so the bounded follow-up pass
+        // below can upload sessions saved while the main loop was in flight.
+        const processDate = async (dateStr) => {
           const rawContent = updatedLocalLogs[dateStr] || '';
           let stats = dailyStatsMap[dateStr];
 
@@ -742,19 +804,38 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
           const journal = await loadJournalFromStorage(dateStr, safeAccountId);
           const screenshots = await loadScreenshotsFromStorage(dateStr, safeAccountId);
 
+          // DELTA-ONLY: skip R2 network I/O for sessions already in cloud.
+          // contentHash is stored in the master snapshot summary (forward-compatible;
+          // legacy snapshots without it simply upload once, then benefit afterwards).
+          const remoteEntry = cloudSnapshot?.sessions?.[dateStr];
+          const localContentHash = rawContent ? await computeContentHash(rawContent) : '';
+          const remoteContentHash = remoteEntry?.contentHash || '';
+          const contentUnchanged = Boolean(rawContent && localContentHash && remoteContentHash && localContentHash === remoteContentHash && remoteEntry?.r2LogKey);
+
           let r2LogKey = '';
           if (rawContent) {
-            r2LogKey = await uploadRawLogToCloud(profile.id, safeAccountId, dateStr, rawContent);
+            if (contentUnchanged) {
+              r2LogKey = remoteEntry.r2LogKey; // reuse — no upload needed
+            } else {
+              r2LogKey = await uploadRawLogToCloud(profile.id, safeAccountId, dateStr, rawContent);
+            }
           }
 
-          const screenshotKeys = [];
+          let screenshotKeys = [];
           const maxImages = profile.dailyImageLimit ?? 0;
           if (maxImages > 0 && screenshots && screenshots.length > 0) {
-            const imgsToUpload = screenshots.slice(0, maxImages);
-            for (const img of imgsToUpload) {
-              if (img.dataUrl) {
-                const key = await uploadScreenshotToCloud(profile.id, safeAccountId, dateStr, img.filename, img.dataUrl);
-                if (key) screenshotKeys.push({ filename: img.filename, key });
+            const remoteKeys = Array.isArray(remoteEntry?.screenshotsKeys) ? remoteEntry.screenshotsKeys : [];
+            const localNames = screenshots.slice(0, maxImages).map(s => s.filename).sort().join('|');
+            const remoteNames = remoteKeys.map(k => (typeof k === 'string' ? k.split('/').pop() : (k?.filename || ''))).sort().join('|');
+            if (contentUnchanged && (journal || '') === (remoteEntry?.journalNote || '') && remoteKeys.length > 0 && localNames === remoteNames) {
+              screenshotKeys = remoteKeys; // reuse — no re-upload needed
+            } else {
+              const imgsToUpload = screenshots.slice(0, maxImages);
+              for (const img of imgsToUpload) {
+                if (img.dataUrl) {
+                  const key = await uploadScreenshotToCloud(profile.id, safeAccountId, dateStr, img.filename, img.dataUrl);
+                  if (key) screenshotKeys.push({ filename: img.filename, key });
+                }
               }
             }
           }
@@ -772,7 +853,8 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
             stockBreakdown: stats.stockBreakdown || [],
             journalNote: journal || '',
             r2LogKey: r2LogKey || '',
-            screenshotsKeys: screenshotKeys
+            screenshotsKeys: screenshotKeys,
+            contentHash: localContentHash || ''
           };
 
           masterSessionsSummary[dateStr] = summaryItem;
@@ -797,6 +879,10 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
           };
 
           rowsToUpsert.push(row);
+        };
+
+        for (const dateStr of combinedDates) {
+          await processDate(dateStr);
         }
 
         // 1. Upload Master Snapshot JSON to Cloudflare R2 strictly for this account
@@ -806,7 +892,8 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
             userId: profile.id,
             accountId: safeAccountId,
             updatedAt: new Date().toISOString(),
-            sessions: masterSessionsSummary
+            sessions: masterSessionsSummary,
+            deletedSessions: buildDeletedSessionsPayload(safeAccountId)
           };
           await uploadMasterSnapshot(profile.id, safeAccountId, masterSnapshotPayload);
         }
@@ -823,8 +910,51 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
           }
         }
 
-        // 3. Update isolated snapshot fingerprint in Supabase user_accounts table
-        const finalFingerprint = await computeContentHash(JSON.stringify(updatedLocalLogs));
+        // 3. Update isolated snapshot fingerprint in Supabase user_accounts table.
+        // Re-read local disk FIRST so sessions imported/edited while this sync
+        // was in flight are merged in — never broadcast a stale snapshot that
+        // would wipe a just-saved session (disappearing-session race).
+        const freshDiskLogs = await retrieveAllLogs(safeAccountId).catch(() => ({}));
+        const finalLocalLogs = { ...updatedLocalLogs, ...(freshDiskLogs || {}) };
+        for (const delDate of Object.keys(tombstones)) {
+          delete finalLocalLogs[delDate];
+        }
+        let finalFingerprint = await computeLogsFingerprint(finalLocalLogs);
+
+        // FOLLOW-UP PASS (bounded, single): sessions saved during the push loop above
+        // are in finalLocalLogs but were never uploaded — pushing only their hash would
+        // certify data the cloud doesn't have and the next fast-path would skip them
+        // forever. Upload late arrivals now so hash === pushed snapshot invariant holds.
+        const unpushedDates = Object.keys(finalLocalLogs).filter(d => !masterSessionsSummary[d]).sort();
+        if (unpushedDates.length > 0) {
+          console.log(`[Cloud Sync] Follow-up push for ${unpushedDates.length} session(s) saved during sync.`);
+          for (const d of unpushedDates) {
+            if (updatedLocalLogs[d] === undefined) updatedLocalLogs[d] = finalLocalLogs[d];
+            await processDate(d);
+          }
+          try {
+            await uploadMasterSnapshot(profile.id, safeAccountId, {
+              version: APP_VERSION,
+              userId: profile.id,
+              accountId: safeAccountId,
+              updatedAt: new Date().toISOString(),
+              sessions: masterSessionsSummary,
+              deletedSessions: buildDeletedSessionsPayload(safeAccountId)
+            });
+          } catch (e) {
+            console.warn('[Cloud Sync] Follow-up snapshot upload note:', e);
+          }
+          try {
+            const conflictTarget = hasAccountCol ? 'user_id,account_id,session_date' : 'user_id,session_date';
+            await supabase
+              .from('daily_session_stats')
+              .upsert(rowsToUpsert, { onConflict: conflictTarget });
+          } catch (pushErr) {
+            console.warn('[Cloud Sync] Follow-up metadata upsert note:', pushErr);
+          }
+          syncedNewLogs = true;
+          finalFingerprint = await computeLogsFingerprint(finalLocalLogs);
+        }
         try {
           await supabase
             .from('user_accounts')
@@ -843,7 +973,7 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         saveActiveUserProfile(profile, false);
         notifySyncStatus('synced', 'All sessions synced across devices!', {
           profile,
-          syncedLogs: updatedLocalLogs,
+          syncedLogs: finalLocalLogs,
           hasNewLogs: syncedNewLogs,
           accountId: safeAccountId
         });
@@ -851,7 +981,7 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         return {
           success: true,
           mode: 'cloud',
-          syncedLogs: updatedLocalLogs,
+          syncedLogs: finalLocalLogs,
           hasNewLogs: syncedNewLogs,
           accountId: safeAccountId
         };
@@ -926,12 +1056,13 @@ export async function deleteSessionFromCloud(sessionDate, accountId = 'default')
       userId: profile.id,
       accountId: safeAccountId,
       updatedAt: new Date().toISOString(),
-      sessions: updatedSessionsSummary
+      sessions: updatedSessionsSummary,
+      deletedSessions: buildDeletedSessionsPayload(safeAccountId)
     };
     await uploadMasterSnapshot(profile.id, safeAccountId, updatedSnapshot);
 
-    // 3. Update isolated SHA-256 fingerprint in user_accounts table
-    const updatedFingerprint = await computeContentHash(JSON.stringify(diskLogs));
+    // 3. Update isolated SHA-256 fingerprint in user_accounts table (deterministic order)
+    const updatedFingerprint = await computeLogsFingerprint(diskLogs);
     try {
       await supabase
         .from('user_accounts')
@@ -942,7 +1073,7 @@ export async function deleteSessionFromCloud(sessionDate, accountId = 'default')
           last_synced_at: new Date().toISOString(),
           updated_at: new Date().toISOString()
         }, { onConflict: 'user_id,account_id' });
-    } catch (e) {}
+    } catch (e) { }
 
     profile.lastSyncTimestamp = Date.now();
     saveActiveUserProfile(profile, false);

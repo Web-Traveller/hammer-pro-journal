@@ -8,11 +8,11 @@ import {
   loadSettingsFromStorage,
   saveSettingsToStorage,
   loadJournalFromStorage,
-  saveJournalToStorage,
   loadScreenshotsFromStorage,
   createFullBackupSnapshot,
   restoreBackupSnapshot,
-  cleanExpiredBackupRevisions
+  cleanExpiredBackupRevisions,
+  getDeletedSessionsTombstones
 } from '../services/storageService';
 import {
   getActiveUserProfile,
@@ -72,6 +72,10 @@ export function useTradingState() {
   const [logs, setLogs] = useState({});
   const [sessionDate, setSessionDate] = useState('');
   const userLockedSessionDateRef = useRef(false);
+  // Live ref so sync broadcasts can merge with the latest local sessions
+  // (setState updaters run async — a flag set inside them isn't readable synchronously).
+  const logsRef = useRef({});
+  logsRef.current = logs;
 
   // Set session date with user intention tracking
   const handleSetSessionDate = useCallback((newDate) => {
@@ -82,7 +86,6 @@ export function useTradingState() {
   // 5. User Settings State
   const [settings, setSettings] = useState({
     dateFormat: 'DD-MM-YY',
-    enableJournal: true,
     journalTopTradesCount: 2,
     enableFees: false,
     feePerShare: 0.04,
@@ -108,17 +111,59 @@ export function useTradingState() {
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [syncState, setSyncState] = useState({ status: userProfile ? 'synced' : 'local_only', message: '' });
   const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(false);
-  const pendingSyncRef = useRef(false);
+  // Per-account pending sync: edits in Account A must sync Account A even if the
+  // user switches to B before the debounce/background flush fires. A single global
+  // flag + account-at-fire-time previously redirected (or dropped) the pending edit.
+  const pendingSyncAccountsRef = useRef({}); // { [accountId]: { skipFastPath: bool } }
+  const debounceSyncTimersRef = useRef({}); // { [accountId]: timeoutId }
+  // Refs to avoid stale closures in debounced / focus sync paths
+  const activeAccountIdRef = useRef(activeAccountId);
+  activeAccountIdRef.current = activeAccountId;
+  const dailyStatsMapRef = useRef({});
 
-  const queueDeferredSync = useCallback((explicitUpdatedLogs = null) => {
+  // Deferred queue + fast debounced push: imports/edits push within ~1.5s
+  // (so the cloud snapshot hash updates promptly) while the 1-min background
+  // interval acts as a safety net. Media-only changes (screenshots) don't alter
+  // the log-content fingerprint, so callers pass { skipFastPath: true } to force
+  // a full delta push instead of hitting the identical-hash fast-path.
+  // The owning account is captured AT CALL TIME so a quick account switch can't
+  // redirect this edit's sync to the wrong account.
+  const queueDeferredSync = useCallback((explicitUpdatedLogs = null, opts = {}) => {
     const p = getActiveUserProfile();
-    if (p && p.canCloudSync === true) {
-      pendingSyncRef.current = true;
-      setHasUnsyncedChanges(true);
-    } else {
-      pendingSyncRef.current = false;
+    if (!p || p.canCloudSync !== true) {
+      pendingSyncAccountsRef.current = {};
       setHasUnsyncedChanges(false);
+      return;
     }
+    const acct = activeAccountIdRef.current || 'default';
+    const prev = pendingSyncAccountsRef.current[acct] || {};
+    pendingSyncAccountsRef.current[acct] = {
+      skipFastPath: prev.skipFastPath || (opts && opts.skipFastPath === true)
+    };
+    setHasUnsyncedChanges(true);
+
+    if (debounceSyncTimersRef.current[acct]) clearTimeout(debounceSyncTimersRef.current[acct]);
+    debounceSyncTimersRef.current[acct] = setTimeout(() => {
+      delete debounceSyncTimersRef.current[acct];
+      const flags = pendingSyncAccountsRef.current[acct] || {};
+      // Stats map belongs to the active account; other accounts rebuild stats
+      // from raw logs inside the push (parseLogFile fallback).
+      const stats = acct === activeAccountIdRef.current ? (dailyStatsMapRef.current || {}) : {};
+      executeTwoTierSync(stats, flags.skipFastPath ? { skipFastPath: true } : {}, acct).then(res => {
+        if (res && res.success) {
+          delete pendingSyncAccountsRef.current[acct];
+        }
+        setHasUnsyncedChanges(Object.keys(pendingSyncAccountsRef.current).length > 0);
+      }).catch(e => console.warn('Debounced sync note:', e));
+    }, 1500);
+  }, []);
+
+  // Clear any pending debounced pushes on unmount
+  useEffect(() => {
+    return () => {
+      for (const t of Object.values(debounceSyncTimersRef.current)) clearTimeout(t);
+      debounceSyncTimersRef.current = {};
+    };
   }, []);
 
   const handleAuthenticatedUser = useCallback((profile) => {
@@ -147,7 +192,8 @@ export function useTradingState() {
   }, [activeBroadcast]);
 
   // 9. Session Drawer & Tab State
-  const [journalNotes, setJournalNotes] = useState('');
+  // Archived journal notes are read-only (writing UI removed — preserved for history)
+  const [archivedJournalNote, setArchivedJournalNote] = useState('');
   const [editingSessionLog, setEditingSessionLog] = useState('');
   const [expandedStockFills, setExpandedStockFills] = useState({});
   const [sessionTab, setSessionTab] = useState('stocks');
@@ -168,11 +214,14 @@ export function useTradingState() {
   const sessionCalendarRef = useRef(null);
 
   // 12. Modular Screenshot Handlers Hook
+  // Wired to the deferred sync queue: screenshot add/remove changes no log
+  // content, so it requests a fast-path bypass to guarantee the media push.
   const screenshotHandlers = useScreenshotHandlers({
     sessionDate,
     licenseCheck,
     userProfile,
     showToast,
+    onQueueSync: queueDeferredSync,
     activeAccountId
   });
 
@@ -201,6 +250,8 @@ export function useTradingState() {
     heatmapActiveOnly
   });
   const { dailyStatsMap, overallAnalytics, singleSessionAnalytics, availableMonths } = analyticsMemos;
+  // Keep ref fresh for the debounced push path above
+  dailyStatsMapRef.current = dailyStatsMap;
 
   // =========================================================================
   // LIFECYCLE & SYNC EFFECTS
@@ -214,7 +265,7 @@ export function useTradingState() {
     // This prevents stale data from a previous account from being visible even momentarily
     setLogs({});
     setSessionDate('');
-    setJournalNotes('');
+    setArchivedJournalNote('');
     setEditingSessionLog('');
     userLockedSessionDateRef.current = false;
     screenshotHandlers.setSessionScreenshots([]);
@@ -225,7 +276,7 @@ export function useTradingState() {
         const loadedSettings = await loadSettingsFromStorage();
         if (!isCurrent) return;
         if (loadedSettings) {
-          setSettings(prev => ({ ...prev, ...loadedSettings, enableJournal: true }));
+          setSettings(prev => ({ ...prev, ...loadedSettings }));
         }
 
         const loadedLogs = await loadLogsFromStorage(activeAccountId);
@@ -314,20 +365,35 @@ export function useTradingState() {
       }
 
       if (statusPayload.syncedLogs && Object.keys(statusPayload.syncedLogs).length > 0) {
-        // Use full replacement, NOT a merge spread. A merge would let Account 1 data
-        // bleed into Account 2 if a cross-account broadcast slips through.
-        setLogs(statusPayload.syncedLogs);
-        const sorted = Object.keys(statusPayload.syncedLogs).sort().reverse();
+        // NON-DESTRUCTIVE merge: preserve any local session saved while a sync
+        // was in flight (e.g. user imported during the push loop). A blind
+        // setLogs(syncedLogs) wiped just-added sessions (disappearing-session bug).
+        // Cross-account bleed is already prevented by the account guard above,
+        // so `prev` here is strictly same-account data; tombstoned sessions stay excluded.
+        const tombstones = getDeletedSessionsTombstones(activeAccountIdRef.current);
+        const prevLogs = logsRef.current || {};
+        const merged = { ...statusPayload.syncedLogs };
+        for (const [date, content] of Object.entries(prevLogs)) {
+          if (!tombstones[date] && merged[date] === undefined && content !== undefined) {
+            merged[date] = content; // retain newly imported/edited session
+          }
+        }
+        setLogs(merged);
+        // Derive date pinning from the merged set (not the stale payload alone)
+        // so the user is never kicked off a just-saved session.
+        const sorted = Object.keys(merged).sort().reverse();
 
         // ONLY change date if user has not manually locked their selected date
         if (sorted.length > 0) {
           setSessionDate(prev => {
+            if (prev && merged[prev] !== undefined) return prev;
             if (userLockedSessionDateRef.current && prev) return prev;
-            return (prev && statusPayload.syncedLogs[prev]) ? prev : sorted[0];
+            return (prev && merged[prev]) ? prev : sorted[0];
           });
           importHandlers.setSelectedDate(prev => {
+            if (prev && merged[prev] !== undefined) return prev;
             if (importHandlers.isDateManuallyLockedRef.current && prev) return prev;
-            return (prev && statusPayload.syncedLogs[prev]) ? prev : sorted[0];
+            return (prev && merged[prev]) ? prev : sorted[0];
           });
         }
       }
@@ -335,46 +401,53 @@ export function useTradingState() {
     return unsubscribe;
   }, [activeAccountId]);
 
-  // Deferred Background Sync (Flushes every 5 min ONLY if actual changes occurred)
+  // Deferred Background Sync (Flushes every 1 min ONLY if actual changes occurred)
+  // Drains the per-account pending map so edits made before an account switch
+  // still sync under their owning account (not the currently viewed one).
   useEffect(() => {
     const syncInterval = setInterval(() => {
-      if (pendingSyncRef.current) {
-        const p = getActiveUserProfile();
-        if (p && p.canCloudSync === true) {
-          executeTwoTierSync(dailyStatsMap, {}, activeAccountId).then(res => {
-            if (res && res.success) {
-              pendingSyncRef.current = false;
-              setHasUnsyncedChanges(false);
-            }
-          }).catch(e => console.warn('Deferred sync note:', e));
-        } else {
-          pendingSyncRef.current = false;
-          setHasUnsyncedChanges(false);
-        }
+      const pendingAccts = Object.keys(pendingSyncAccountsRef.current);
+      if (pendingAccts.length === 0) return;
+      const p = getActiveUserProfile();
+      if (!p || p.canCloudSync !== true) {
+        pendingSyncAccountsRef.current = {};
+        setHasUnsyncedChanges(false);
+        return;
       }
-    }, 5 * 60 * 1000);
+      for (const acct of pendingAccts) {
+        const flags = pendingSyncAccountsRef.current[acct] || {};
+        const stats = acct === activeAccountId ? (dailyStatsMap || {}) : {};
+        executeTwoTierSync(stats, flags.skipFastPath ? { skipFastPath: true } : {}, acct).then(res => {
+          if (res && res.success) {
+            delete pendingSyncAccountsRef.current[acct];
+          }
+          setHasUnsyncedChanges(Object.keys(pendingSyncAccountsRef.current).length > 0);
+        }).catch(e => console.warn('Deferred sync note:', e));
+      }
+    }, 60 * 1000);
 
     return () => clearInterval(syncInterval);
   }, [dailyStatsMap, activeAccountId]);
 
-  // Window Focus Sync (Rate-limited to 60s cooldown)
+  // Window Focus Sync (Rate-limited to 60s cooldown, always targets active account)
   useEffect(() => {
-    let lastFocusSyncTime = 0;
+    const lastFocusSyncTimeRef = { current: 0 };
     const handleWindowFocus = () => {
       const now = Date.now();
-      if (now - lastFocusSyncTime < 60000) return;
-      lastFocusSyncTime = now;
+      if (now - lastFocusSyncTimeRef.current < 60000) return;
+      lastFocusSyncTimeRef.current = now;
 
+      const acct = activeAccountIdRef.current;
       // Refresh latest profile entitlements on focus (e.g. admin enabled cloud sync)
       refreshUserProfile().then(refreshed => {
         const p = refreshed || getActiveUserProfile();
         if (p && p.canCloudSync === true) {
-          executeTwoTierSync({}, {}, activeAccountId);
+          executeTwoTierSync({}, {}, acct);
         }
       }).catch(() => {
         const p = getActiveUserProfile();
         if (p && p.canCloudSync === true) {
-          executeTwoTierSync({}, {}, activeAccountId);
+          executeTwoTierSync({}, {}, acct);
         }
       });
     };
@@ -387,7 +460,7 @@ export function useTradingState() {
     async function runSilentUpdate() {
       try {
         await checkAndApplySilentUpdate(false, null);
-      } catch (e) {}
+      } catch (e) { }
     }
     const timer = setTimeout(runSilentUpdate, 3500);
     const interval = setInterval(runSilentUpdate, 30 * 60 * 1000);
@@ -405,12 +478,11 @@ export function useTradingState() {
     fetchActiveBroadcast().then(b => {
       if (b) setActiveBroadcast(b);
     });
-    // Check and refresh user profile entitlements silently from Supabase on startup
-    refreshUserProfile().then(refreshed => {
-      if (refreshed && refreshed.canCloudSync) {
-        executeTwoTierSync({}, { force: true }, activeAccountId);
-      }
-    }).catch(() => {});
+    // Silently refresh entitlements on startup/account switch. Do NOT force a
+    // sync here — initData above already owns the startup sync. Firing a second
+    // forced sync here double-triggered the 45s push loop on every launch.
+    // (Entitlement upgrades mid-session are picked up via the sync broadcast.)
+    refreshUserProfile().catch(() => { });
   }, [activeAccountId]);
 
   // Licensing & Access Checker
@@ -442,8 +514,9 @@ export function useTradingState() {
     if (!sessionDate) return;
     async function loadSessionAssets() {
       try {
-        const note = await loadJournalFromStorage(sessionDate, activeAccountId);
-        setJournalNotes(note || '');
+        // Archived notes: read-only display (journal writing removed)
+        const archivedNote = await loadJournalFromStorage(sessionDate, activeAccountId);
+        setArchivedJournalNote(archivedNote || '');
 
         let imgs = await loadScreenshotsFromStorage(sessionDate, activeAccountId);
         if (!imgs || imgs.length === 0) {
@@ -516,7 +589,9 @@ export function useTradingState() {
   }, [showToast]);
 
   const handleSaveSettings = useCallback(async (newSettings) => {
-    const updated = { ...newSettings, enableJournal: true };
+    const updated = { ...newSettings };
+    // Drop the retired journal-writing flag if present in older stored settings
+    if ('enableJournal' in updated) delete updated.enableJournal;
     setSettings(updated);
     await saveSettingsToStorage(updated);
     showToast("Settings saved successfully!", "success");
@@ -545,13 +620,6 @@ export function useTradingState() {
       }
     }
   }, [availableMonths, dashboardMonthFilter]);
-
-  const handleSaveJournalNotes = useCallback(async () => {
-    if (!sessionDate) return;
-    await saveJournalToStorage(sessionDate, journalNotes, activeAccountId);
-    showToast(`Journal saved for ${sessionDate}!`, "success");
-    queueDeferredSync();
-  }, [sessionDate, journalNotes, showToast, queueDeferredSync, activeAccountId]);
 
   const handleSaveEditedSessionLog = useCallback(async () => {
     if (!sessionDate || !editingSessionLog.trim()) return;
@@ -699,8 +767,7 @@ export function useTradingState() {
     setShowAuthModal,
     syncState,
     hasUnsyncedChanges,
-    journalNotes,
-    setJournalNotes,
+    archivedJournalNote,
     editingSessionLog,
     setEditingSessionLog,
     expandedStockFills,
@@ -757,7 +824,6 @@ export function useTradingState() {
     handleSaveSettings,
     handlePrevMonth,
     handleNextMonth,
-    handleSaveJournalNotes,
     handleSaveEditedSessionLog,
     handleCopyRawLog,
     toggleStockFillDrawer,

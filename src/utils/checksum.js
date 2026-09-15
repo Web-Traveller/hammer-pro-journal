@@ -5,7 +5,7 @@
 export async function computeContentHash(content) {
   if (!content) return '';
   const text = typeof content === 'string' ? content : JSON.stringify(content);
-  
+
   if (typeof crypto !== 'undefined' && crypto.subtle) {
     try {
       const msgBuffer = new TextEncoder().encode(text);
@@ -25,4 +25,16 @@ export async function computeContentHash(content) {
     hash = hash & hash;
   }
   return 'djb2_' + Math.abs(hash).toString(16);
+}
+
+/**
+ * Deterministic account fingerprint.
+ * Sorts dates alphabetically and hashes [date, content] pairs, so the result
+ * is stable regardless of filesystem / Rust HashMap / JS object key order.
+ * MUST be used for all snapshot_hash comparisons (local vs remote).
+ */
+export async function computeLogsFingerprint(logs) {
+  if (!logs || Object.keys(logs).length === 0) return '';
+  const sortedPairs = Object.keys(logs).sort().map(d => [d, logs[d]]);
+  return computeContentHash(JSON.stringify(sortedPairs));
 }

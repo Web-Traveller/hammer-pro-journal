@@ -5,7 +5,7 @@ import {
   deleteScreenshotFromStorage
 } from '../services/storageService';
 
-export function useScreenshotHandlers({ sessionDate, licenseCheck, userProfile, showToast, activeAccountId = 'default' }) {
+export function useScreenshotHandlers({ sessionDate, licenseCheck, userProfile, showToast, onQueueSync, activeAccountId = 'default' }) {
   const [sessionScreenshots, setSessionScreenshots] = useState([]);
   const [activeLightboxImg, setActiveLightboxImg] = useState(null);
 
@@ -39,7 +39,10 @@ export function useScreenshotHandlers({ sessionDate, licenseCheck, userProfile, 
     setSessionScreenshots(updated);
     await saveScreenshotsToStorage(sessionDate, updated, activeAccountId);
     if (showToast) showToast("Screenshots compressed & attached to session!", "success");
-  }, [sessionDate, sessionScreenshots, userProfile, licenseCheck, showToast, activeAccountId]);
+    // Media-only change: log-content hash is unaffected, so bypass the fast-path
+    // to guarantee these screenshots are pushed to cloud.
+    if (onQueueSync) onQueueSync(null, { skipFastPath: true });
+  }, [sessionDate, sessionScreenshots, userProfile, licenseCheck, showToast, onQueueSync, activeAccountId]);
 
   const handleDeleteSessionScreenshot = useCallback(async (filename) => {
     if (!sessionDate || !filename) return;
@@ -47,7 +50,8 @@ export function useScreenshotHandlers({ sessionDate, licenseCheck, userProfile, 
     setSessionScreenshots(updated);
     await deleteScreenshotFromStorage(sessionDate, filename, activeAccountId);
     if (showToast) showToast("Screenshot removed!", "info");
-  }, [sessionDate, sessionScreenshots, showToast, activeAccountId]);
+    if (onQueueSync) onQueueSync(null, { skipFastPath: true });
+  }, [sessionDate, sessionScreenshots, showToast, onQueueSync, activeAccountId]);
 
   return {
     sessionScreenshots,
