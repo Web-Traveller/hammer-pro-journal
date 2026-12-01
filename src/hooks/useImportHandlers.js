@@ -17,6 +17,7 @@ export function useImportHandlers({
   licenseCheck,
   showToast,
   onQueueSync,
+  onSummaryUpsert,
   activeAccountId = 'default'
 }) {
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -191,6 +192,7 @@ export function useImportHandlers({
       }
       const updatedLogs = { ...logs, [sessionDateStr]: payload };
       setLogs(updatedLogs);
+      if (onSummaryUpsert) onSummaryUpsert(sessionDateStr, payload, activeAccountId);
       setSessionDate(sessionDateStr);
       setPendingScreenshots([]);
       isDateManuallyLockedRef.current = false;
@@ -203,7 +205,7 @@ export function useImportHandlers({
       console.error("Error saving manual session:", err);
       if (showToast) showToast("Failed to save manual session.", "error");
     }
-  }, [logs, setLogs, setSessionDate, setCurrentView, pendingScreenshots, showToast, onQueueSync, activeAccountId, settings?.enableFees, settings?.feePerShare]);
+  }, [logs, setLogs, setSessionDate, setCurrentView, pendingScreenshots, showToast, onQueueSync, onSummaryUpsert, activeAccountId, settings?.enableFees, settings?.feePerShare]);
 
   const handleConfirmImport = useCallback(async () => {
     if (!preImportReport) return;
@@ -221,6 +223,7 @@ export function useImportHandlers({
       }
       const updatedLogs = { ...logs, [dateToUse]: pastedText };
       setLogs(updatedLogs);
+      if (onSummaryUpsert) onSummaryUpsert(dateToUse, pastedText, activeAccountId);
       setSessionDate(dateToUse);
       setPastedText('');
       setPendingScreenshots([]);
@@ -236,7 +239,7 @@ export function useImportHandlers({
       console.error("Error saving verified session:", err);
       if (showToast) showToast("Failed to save session to disk.", "error");
     }
-  }, [preImportReport, selectedDate, pastedText, pendingScreenshots, logs, setLogs, setSessionDate, setCurrentView, showToast, handleSaveManualSession, onQueueSync, activeAccountId]);
+  }, [preImportReport, selectedDate, pastedText, pendingScreenshots, logs, setLogs, setSessionDate, setCurrentView, showToast, handleSaveManualSession, onQueueSync, onSummaryUpsert, activeAccountId]);
 
   return {
     selectedDate,

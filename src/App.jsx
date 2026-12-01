@@ -235,6 +235,7 @@ export default function App() {
           {state.currentView === 'singleSession' && (
             <SingleSessionView
               sessionDate={state.sessionDate}
+              isLoadingSession={state.isLoadingSession}
               setSessionDate={state.setSessionDate}
               singleSessionAnalytics={state.singleSessionAnalytics}
               dailyStatsMap={state.dailyStatsMap}

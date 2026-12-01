@@ -104,6 +104,10 @@ vi.mock('../src/services/authService.js', () => ({
 
 vi.mock('../src/services/storageService.js', () => ({
   loadLogsFromStorage: async () => ({}),
+  listLogDatesFromStorage: async () => [],
+  loadSingleLogFromStorage: async () => null,
+  loadSummariesFromStorage: async () => ({}),
+  saveSummariesToStorage: async () => {},
   saveLogToStorage: async () => true,
   deleteLogFromStorage: async () => true,
   loadSettingsFromStorage: async () => null,

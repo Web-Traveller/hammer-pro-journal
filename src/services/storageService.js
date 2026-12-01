@@ -8,7 +8,9 @@ import {
   idbSaveScreenshot,
   idbLoadScreenshots,
   idbDeleteScreenshot,
-  idbDeleteSessionScreenshots
+  idbDeleteSessionScreenshots,
+  idbLoadSummaries,
+  idbSaveSummaries
 } from './indexedDbService.js';
 import { APP_VERSION } from '../version.js';
 
@@ -306,6 +308,142 @@ export async function retrieveAllLogs(accountId = 'default') {
   }
 
   return logs;
+}
+
+/**
+ * Fast Boot: List available session dates for an account without reading all raw log files.
+ */
+export async function listLogDatesFromStorage(accountId = 'default') {
+  const safeAccountId = accountId || 'default';
+  const dateSet = new Set();
+
+  if (isTauriEnvironment()) {
+    try {
+      const result = await safeTauriInvoke("list_log_dates", { accountId: safeAccountId });
+      if (Array.isArray(result)) {
+        result.forEach(d => { if (d) dateSet.add(d); });
+      }
+    } catch (e) {
+      console.warn("Failed to list log dates from Tauri FS:", e);
+    }
+  }
+
+  try {
+    const isDefault = !safeAccountId || safeAccountId === 'default';
+    const prefix = isDefault ? 'trading_log_' : `trading_log_${safeAccountId}_`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (isDefault) {
+        if (key.startsWith('trading_log_') && !key.startsWith('trading_log_acc_') && !key.startsWith('trading_log_rev_') && !key.startsWith('trading_log_deleted_')) {
+          const date = key.slice(12);
+          if (date) dateSet.add(date);
+        }
+      } else if (key.startsWith(prefix)) {
+        const date = key.slice(prefix.length);
+        if (date) dateSet.add(date);
+      }
+    }
+  } catch (e) { }
+
+  const tombstones = getDeletedSessionsTombstones(safeAccountId);
+  for (const deletedDate of Object.keys(tombstones)) {
+    dateSet.delete(deletedDate);
+  }
+
+  return Array.from(dateSet).sort().reverse();
+}
+
+/**
+ * Fast On-Demand Load: Load a single session's raw log text from disk or localStorage.
+ */
+export async function loadSingleLogFromStorage(date, accountId = 'default') {
+  if (!date) return null;
+  const cleanDate = date.trim();
+  const safeAccountId = accountId || 'default';
+
+  const tombstones = getDeletedSessionsTombstones(safeAccountId);
+  if (tombstones[cleanDate]) return null;
+
+  if (isTauriEnvironment()) {
+    try {
+      const content = await safeTauriInvoke("load_single_log", { date: cleanDate, accountId: safeAccountId });
+      if (typeof content === 'string' && content.length > 0) {
+        return content;
+      }
+    } catch (e) {
+      console.warn(`Failed to load single log ${cleanDate} from Tauri FS:`, e);
+    }
+  }
+
+  try {
+    const logKey = getAccountLogKey(cleanDate, safeAccountId);
+    return localStorage.getItem(logKey);
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Per-Account Pre-Computed Daily Summaries Persistence (Tauri disk + IndexedDB + LocalStorage)
+ */
+export async function loadSummariesFromStorage(accountId = 'default') {
+  const safeAccountId = accountId || 'default';
+  let summaries = null;
+
+  if (isTauriEnvironment()) {
+    try {
+      const raw = await safeTauriInvoke("load_summaries", { accountId: safeAccountId });
+      if (raw && typeof raw === 'string' && raw.trim().startsWith('{')) {
+        summaries = JSON.parse(raw);
+      }
+    } catch (e) {
+      console.warn("Failed to load summaries from Tauri FS:", e);
+    }
+  }
+
+  if (!summaries) {
+    const idb = await idbLoadSummaries(safeAccountId);
+    if (idb && typeof idb === 'object') {
+      summaries = idb;
+    }
+  }
+
+  if (!summaries) {
+    try {
+      const raw = localStorage.getItem(`hammer_summaries_${safeAccountId}`);
+      if (raw) summaries = JSON.parse(raw);
+    } catch (e) { }
+  }
+
+  const tombstones = getDeletedSessionsTombstones(safeAccountId);
+  if (summaries && typeof summaries === 'object') {
+    for (const deletedDate of Object.keys(tombstones)) {
+      delete summaries[deletedDate];
+    }
+    return summaries;
+  }
+  return {};
+}
+
+export async function saveSummariesToStorage(summaries, accountId = 'default') {
+  const safeAccountId = accountId || 'default';
+  const payload = summaries && typeof summaries === 'object' ? summaries : {};
+  const json = JSON.stringify(payload);
+
+  if (isTauriEnvironment()) {
+    await safeTauriInvoke("save_summaries", { jsonContent: json, accountId: safeAccountId });
+  }
+
+  await idbSaveSummaries(safeAccountId, payload);
+
+  if (!isTauriEnvironment()) {
+    try {
+      if (json.length < 2_000_000) {
+        localStorage.setItem(`hammer_summaries_${safeAccountId}`, json);
+      }
+    } catch (e) { }
+  }
 }
 
 /**

@@ -8,9 +8,10 @@
  */
 
 const DB_NAME = 'HammerProJournalDB';
-const DB_VERSION = 2; // Bumped to 2: screenshot store rebuilt with account-scoped keys
+const DB_VERSION = 3; // Bumped to 3: added account_summaries store
 const STORE_SCREENSHOTS = 'session_screenshots';
 const STORE_LOGS = 'session_logs';
+const STORE_SUMMARIES = 'account_summaries';
 
 function openDB() {
   return new Promise((resolve, reject) => {
@@ -21,14 +22,20 @@ function openDB() {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = (e) => {
       const db = e.target.result;
-      // Drop and recreate screenshot store to apply the new account-scoped key scheme
-      if (db.objectStoreNames.contains(STORE_SCREENSHOTS)) {
+      // Only rebuild screenshot store when upgrading from v1 -> v2
+      if (e.oldVersion < 2 && db.objectStoreNames.contains(STORE_SCREENSHOTS)) {
         db.deleteObjectStore(STORE_SCREENSHOTS);
       }
-      db.createObjectStore(STORE_SCREENSHOTS, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(STORE_SCREENSHOTS)) {
+        db.createObjectStore(STORE_SCREENSHOTS, { keyPath: 'id' });
+      }
 
       if (!db.objectStoreNames.contains(STORE_LOGS)) {
         db.createObjectStore(STORE_LOGS, { keyPath: 'date' });
+      }
+
+      if (!db.objectStoreNames.contains(STORE_SUMMARIES)) {
+        db.createObjectStore(STORE_SUMMARIES, { keyPath: 'accountId' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -119,6 +126,48 @@ export async function idbDeleteSessionScreenshots(date, accountId = 'default') {
     }
     return true;
   } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * Load pre-computed per-day summary map for an account.
+ */
+export async function idbLoadSummaries(accountId = 'default') {
+  try {
+    const db = await openDB();
+    if (!db) return null;
+    const safeAccountId = accountId || 'default';
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SUMMARIES, 'readonly');
+      const store = tx.objectStore(STORE_SUMMARIES);
+      const req = store.get(safeAccountId);
+      req.onsuccess = () => resolve(req.result?.summaries || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) {
+    console.warn('IDB Load Summaries failed:', e);
+    return null;
+  }
+}
+
+/**
+ * Save pre-computed per-day summary map for an account.
+ */
+export async function idbSaveSummaries(accountId = 'default', summaries = {}) {
+  try {
+    const db = await openDB();
+    if (!db) return false;
+    const safeAccountId = accountId || 'default';
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_SUMMARIES, 'readwrite');
+      const store = tx.objectStore(STORE_SUMMARIES);
+      store.put({ accountId: safeAccountId, summaries, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) {
+    console.warn('IDB Save Summaries failed:', e);
     return false;
   }
 }

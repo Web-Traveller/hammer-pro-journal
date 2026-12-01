@@ -1,5 +1,5 @@
-import React from 'react';
-import { RefreshCw, Download, Upload, User, Cloud, ShieldCheck, Key } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { RefreshCw, Download, Upload, User, Cloud, ShieldCheck, Key, Save } from 'lucide-react';
 import { APP_VERSION, APP_NAME, APP_FULL_NAME } from '../../version';
 
 export function SettingsView({
@@ -18,6 +18,34 @@ export function SettingsView({
   licenseCheck
 }) {
   const isPro = licenseCheck?.status === 'active' && licenseCheck?.features?.allow_cloud_sync;
+
+  // Local draft string state for fee inputs so typing decimals (e.g. "0.04")
+  // or clearing the field is instant and never fights parseFloat() mid-keystroke.
+  const [monthlyFeeDraft, setMonthlyFeeDraft] = useState(
+    String(settings.monthlyPlatformFee !== undefined ? settings.monthlyPlatformFee : 120)
+  );
+  const [monthFeeDrafts, setMonthFeeDrafts] = useState({});
+
+  useEffect(() => {
+    setMonthlyFeeDraft(String(settings.monthlyPlatformFee !== undefined ? settings.monthlyPlatformFee : 120));
+  }, [settings.monthlyPlatformFee]);
+
+  useEffect(() => {
+    setMonthFeeDrafts({});
+  }, [settings.platformFeeMonths]);
+
+  const currentDefaultMonthlyFee = settings.monthlyPlatformFee !== undefined ? settings.monthlyPlatformFee : 120;
+  const parsedMonthlyDraft = parseFloat(monthlyFeeDraft);
+  const isMonthlyFeeDirty = monthlyFeeDraft.trim() === ''
+    ? currentDefaultMonthlyFee !== 0
+    : (!isNaN(parsedMonthlyDraft) && parsedMonthlyDraft !== Number(currentDefaultMonthlyFee));
+
+  const handleSaveMonthlyFee = () => {
+    const val = parseFloat(monthlyFeeDraft);
+    const cleanVal = isNaN(val) || val < 0 ? 0 : val;
+    setMonthlyFeeDraft(String(cleanVal));
+    onSaveSettings({ ...settings, monthlyPlatformFee: cleanVal });
+  };
 
   function formatMonthName(monthStr) {
     if (!monthStr || monthStr.length < 7) return monthStr;
@@ -253,9 +281,9 @@ export function SettingsView({
         <div className="settings-title">Brokerage &amp; Platform Cost Engine</div>
         <div className="settings-desc">Calculate true net profits by factoring in per-share brokerage fees and fixed monthly software / market data subscriptions.</div>
 
-        {/* 1. Per-Share Execution Brokerage Fees */}
+        {/* 1. Automatic Broker, ECN & Clearing Fees */}
         <div style={{ padding: '1rem', border: '1px solid var(--border-light)', borderRadius: '0.75rem', marginBottom: '1rem', backgroundColor: 'var(--bg-main, #ffffff)' }}>
-          <div className="form-group" style={{ marginBottom: settings.enableFees ? '0.75rem' : 0 }}>
+          <div className="form-group" style={{ marginBottom: settings.enableFees ? '0.6rem' : 0 }}>
             <label className="toggle-switch">
               <input
                 type="checkbox"
@@ -266,26 +294,15 @@ export function SettingsView({
               />
               <span className="toggle-slider"></span>
               <span className="form-label" style={{ marginBottom: 0, fontWeight: 700 }}>
-                Deduct Broker Execution Fees (Per-Share)
+                Deduct Broker, ECN &amp; Clearing Fees
               </span>
             </label>
           </div>
 
           {settings.enableFees && (
-            <div className="form-group" style={{ marginBottom: 0, marginTop: '0.75rem', paddingLeft: '2.75rem' }}>
-              <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600 }}>Fee Rate Per Round-Trip Share ($)</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                className="form-input"
-                value={settings.feePerShare ?? 0.04}
-                onChange={(e) => onSaveSettings({ ...settings, feePerShare: parseFloat(e.target.value) || 0 })}
-                style={{ maxWidth: '240px' }}
-              />
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', marginTop: '0.35rem' }}>
-                Default: $0.04 / round-trip trade (1 entry + 1 exit of 1 share). Example: 1,000 round-trip shares = $40.00 fee.
-              </span>
+            <div style={{ paddingLeft: '2.75rem', fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+              Automatically calculated from your fills, shares, execution prices, and routes:
+              <strong style={{ color: 'var(--text-main)' }}> Commission ($0.00575/sh) + Route ECN + SEC + TAF + Clearing + CAT + NSCC ($0.009/fill)</strong>.
             </div>
           )}
         </div>
@@ -313,20 +330,32 @@ export function SettingsView({
               {/* Default Fee Rate Input */}
               <div className="form-group" style={{ marginBottom: '1rem' }}>
                 <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600 }}>Default Monthly Platform / Data Fee ($)</label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
                   <input
                     type="number"
                     step="1"
                     min="0"
                     className="form-input"
                     placeholder="e.g. 100, 120, 150"
-                    value={settings.monthlyPlatformFee !== undefined ? settings.monthlyPlatformFee : 120}
-                    onChange={(e) => {
-                      const newDef = parseFloat(e.target.value) || 0;
-                      onSaveSettings({ ...settings, monthlyPlatformFee: newDef });
+                    value={monthlyFeeDraft}
+                    onChange={(e) => setMonthlyFeeDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSaveMonthlyFee();
                     }}
-                    style={{ maxWidth: '200px' }}
+                    style={{ maxWidth: '180px' }}
                   />
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleSaveMonthlyFee}
+                    style={{
+                      fontSize: '0.8rem',
+                      padding: '0.45rem 0.9rem',
+                      opacity: isMonthlyFeeDirty ? 1 : 0.75
+                    }}
+                  >
+                    <Save size={14} /> {isMonthlyFeeDirty ? 'Save Fee' : 'Saved'}
+                  </button>
                   <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                     Standard charge applied per active billing month
                   </span>
@@ -443,8 +472,18 @@ export function SettingsView({
                                 step="1"
                                 min="0"
                                 className="form-input"
-                                value={feeVal}
-                                onChange={(e) => updateMonthFeeAmount(mStr, e.target.value)}
+                                value={monthFeeDrafts[mStr] !== undefined ? monthFeeDrafts[mStr] : String(feeVal)}
+                                onChange={(e) => setMonthFeeDrafts(prev => ({ ...prev, [mStr]: e.target.value }))}
+                                onBlur={() => {
+                                  if (monthFeeDrafts[mStr] !== undefined) {
+                                    updateMonthFeeAmount(mStr, monthFeeDrafts[mStr]);
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && monthFeeDrafts[mStr] !== undefined) {
+                                    updateMonthFeeAmount(mStr, monthFeeDrafts[mStr]);
+                                  }
+                                }}
                                 style={{ padding: '0.2rem 0.4rem', fontSize: '0.78rem', height: '26px', width: '80px', fontWeight: 700 }}
                               />
                             </div>

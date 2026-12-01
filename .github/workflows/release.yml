@@ -2,6 +2,12 @@ name: Release Workflow
 
 on:
   workflow_dispatch:
+    inputs:
+      build_android:
+        description: 'Also build and attach Android APK'
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -16,11 +22,23 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      - name: Checkout tauri-plugin-hub
+        uses: actions/checkout@v4
+        with:
+          repository: Web-Traveller/tauri-plugin-hub
+          path: ../tauri-plugin-hub
+
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: 'npm'
+
+      - name: Build tauri-plugin-hub guest-js
+        run: |
+          cd ../tauri-plugin-hub/guest-js
+          npm ci
+          npm run build
 
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -34,6 +52,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          HUB_NEON_ENDPOINT: ${{ secrets.HUB_NEON_ENDPOINT }}
+          HUB_NEON_CONN_STR: ${{ secrets.HUB_NEON_CONN_STR }}
         with:
           tagName: v__VERSION__
           releaseName: 'Hammer Pro Journal v__VERSION__'
@@ -44,6 +64,7 @@ jobs:
 
   release-android:
     name: Build & Attach Android APK
+    if: github.event_name == 'workflow_dispatch' && inputs.build_android == true
     needs: release-desktop
     permissions:
       contents: write

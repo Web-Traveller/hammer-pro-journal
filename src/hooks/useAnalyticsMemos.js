@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { parseLogFile, isDarkpool } from '../parser';
+import { getLogContentFingerprint, applyFeesToDayStats } from '../utils/summaryUtils';
 
 /**
  * Module-level platform fee calculation utility
@@ -29,22 +30,12 @@ export function getMonthPlatformFee(monthStr, settings) {
   return defaultFee;
 }
 
-// Fast in-memory parse cache to deliver instant 0ms session switching
+// Fast in-memory parse cache (fee-independent!) so changing fees never re-parses raw logs
 const parseCache = new Map();
-
-function getLogContentFingerprint(str) {
-  if (!str) return '0_0';
-  let hash = 0;
-  const sampleLen = Math.min(str.length, 500);
-  for (let i = 0; i < sampleLen; i++) {
-    hash = ((hash << 5) - hash) + str.charCodeAt(i);
-    hash |= 0;
-  }
-  return `${str.length}_${hash}`;
-}
 
 export function useAnalyticsMemos({
   logs,
+  summaries = {},
   sessionDate,
   settings,
   timezone,
@@ -55,15 +46,15 @@ export function useAnalyticsMemos({
 }) {
   const topTradesCount = settings?.journalTopTradesCount !== undefined ? settings.journalTopTradesCount : 2;
 
-  // 1. Daily Stats Map with Incremental Parse Cache
-  const dailyStatsMap = useMemo(() => {
+  // 1. Raw (Fee-Free) Parsed Map for in-memory logs
+  const rawParsedLogsMap = useMemo(() => {
     const map = {};
     Object.keys(logs || {}).forEach(dateStr => {
       try {
         const raw = logs[dateStr];
         if (!raw) return;
-        const cacheKey = `${dateStr}_${getLogContentFingerprint(raw)}_${settings?.feePerShare}_${settings?.enableFees}_${settings?.dateFormat}_${timezone}_${topTradesCount}`;
-        
+        const cacheKey = `${dateStr}_${getLogContentFingerprint(raw)}_${settings?.dateFormat}_${timezone}_${topTradesCount}`;
+
         if (parseCache.has(cacheKey)) {
           map[dateStr] = parseCache.get(cacheKey);
           return;
@@ -71,8 +62,8 @@ export function useAnalyticsMemos({
 
         const analysis = parseLogFile(
           raw,
-          settings?.feePerShare,
-          settings?.enableFees,
+          0,
+          false,
           settings?.dateFormat,
           timezone,
           topTradesCount
@@ -86,28 +77,48 @@ export function useAnalyticsMemos({
       }
     });
     return map;
-  }, [logs, settings?.feePerShare, settings?.enableFees, settings?.dateFormat, timezone, topTradesCount]);
+  }, [logs, settings?.dateFormat, timezone, topTradesCount]);
 
-  // 2. Single Session Analytics (0ms Instant Reuse from dailyStatsMap)
+  // 2. Daily Stats Map: merges live parsed logs + pre-computed cold summaries,
+  //    then applies feePerShare / enableFees in <1ms arithmetic.
+  const dailyStatsMap = useMemo(() => {
+    const map = {};
+    const allDates = new Set([
+      ...Object.keys(summaries || {}),
+      ...Object.keys(rawParsedLogsMap || {})
+    ]);
+    allDates.forEach(dateStr => {
+      const source = rawParsedLogsMap[dateStr] || summaries[dateStr];
+      if (!source) return;
+      map[dateStr] = applyFeesToDayStats(source, settings?.feePerShare, settings?.enableFees);
+    });
+    return map;
+  }, [rawParsedLogsMap, summaries, settings?.feePerShare, settings?.enableFees]);
+
+  // 3. Single Session Analytics (uses full parsed log + O(1) fee application)
   const singleSessionAnalytics = useMemo(() => {
-    if (!sessionDate || !logs || !logs[sessionDate]) return null;
-    if (dailyStatsMap && dailyStatsMap[sessionDate]) {
-      return dailyStatsMap[sessionDate];
+    if (!sessionDate) return null;
+    if (rawParsedLogsMap[sessionDate]) {
+      return applyFeesToDayStats(rawParsedLogsMap[sessionDate], settings?.feePerShare, settings?.enableFees);
     }
-    try {
-      return parseLogFile(
-        logs[sessionDate],
-        settings?.feePerShare,
-        settings?.enableFees,
-        settings?.dateFormat,
-        timezone,
-        topTradesCount
-      );
-    } catch (e) {
-      console.error("Error computing single session analytics:", e);
-      return null;
+    if (logs && logs[sessionDate]) {
+      try {
+        const rawAnalysis = parseLogFile(
+          logs[sessionDate],
+          0,
+          false,
+          settings?.dateFormat,
+          timezone,
+          topTradesCount
+        );
+        return applyFeesToDayStats(rawAnalysis, settings?.feePerShare, settings?.enableFees);
+      } catch (e) {
+        console.error("Error computing single session analytics:", e);
+        return null;
+      }
     }
-  }, [sessionDate, logs, dailyStatsMap, settings?.feePerShare, settings?.enableFees, settings?.dateFormat, timezone, topTradesCount]);
+    return null;
+  }, [sessionDate, logs, rawParsedLogsMap, settings?.feePerShare, settings?.enableFees, settings?.dateFormat, timezone, topTradesCount]);
 
   // 3. Available Months
   const availableMonths = useMemo(() => {
@@ -196,7 +207,10 @@ export function useAnalyticsMemos({
         shortPnl += day.shortStats.pnl || 0;
       }
 
-      if (day.stockBreakdown) {
+      if (day.totalHoldSeconds !== undefined && day.holdTradesCount !== undefined) {
+        tradesCountForHoldTime += day.holdTradesCount;
+        totalHoldTimeAcrossTrades += day.totalHoldSeconds;
+      } else if (day.stockBreakdown) {
         day.stockBreakdown.forEach(s => {
           if (s.matchedTrades) {
             s.matchedTrades.forEach(t => {
@@ -516,6 +530,12 @@ export function useAnalyticsMemos({
             };
           }
           stockDarkpoolMap[s.symbol].darkpoolVolume += s.darkpoolVolume;
+          if (Array.isArray(s.entryDarkpools)) {
+            s.entryDarkpools.forEach(r => stockDarkpoolMap[s.symbol].entryDarkpools.add(r));
+          }
+          if (Array.isArray(s.exitDarkpools)) {
+            s.exitDarkpools.forEach(r => stockDarkpoolMap[s.symbol].exitDarkpools.add(r));
+          }
           (s.executions || []).forEach(ex => {
             if (ex.route && isDarkpool(ex.route)) {
               if (ex.action === 'Bought') stockDarkpoolMap[s.symbol].entryDarkpools.add(ex.route);

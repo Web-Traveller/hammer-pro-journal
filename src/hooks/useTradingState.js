@@ -1,58 +1,40 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { formatTimeLabel, fetchStockMarketData } from '../parser';
+import { fetchStockMarketData, parseLogFile } from '../parser';
 import { getTimezone, setTimezoneSetting } from '../services/timeService';
 import {
-  loadLogsFromStorage,
+  listLogDatesFromStorage,
+  loadSingleLogFromStorage,
+  loadSummariesFromStorage,
+  saveSummariesToStorage,
   saveLogToStorage,
   deleteLogFromStorage,
   loadSettingsFromStorage,
   saveSettingsToStorage,
   loadJournalFromStorage,
   loadScreenshotsFromStorage,
-  createFullBackupSnapshot,
-  restoreBackupSnapshot,
-  cleanExpiredBackupRevisions,
-  getDeletedSessionsTombstones
+  cleanExpiredBackupRevisions
 } from '../services/storageService';
 import {
   getActiveUserProfile,
-  subscribeSyncStatus,
   executeTwoTierSync,
-  refreshUserProfile,
   fetchOnDemandSessionLog,
   fetchOnDemandSessionScreenshots,
   deleteSessionFromCloud
 } from '../services/authService';
-import { checkAppVersionStatus, checkAndApplySilentUpdate } from '../services/versionService';
-import { checkLicenseAndAccess } from '../services/licenseService';
-import { fetchActiveBroadcast, dismissBroadcast } from '../services/broadcastService';
-import { APP_VERSION, APP_FULL_NAME } from '../version';
+import { extractDaySummary, getLogContentFingerprint } from '../utils/summaryUtils';
 
-// Sub-hooks
+// Feature Sub-Hooks
 import { useAccountState } from './useAccountState';
+import { useCloudSyncState } from './useCloudSyncState';
+import { useAppGovernance } from './useAppGovernance';
 import { useScreenshotHandlers } from './useScreenshotHandlers';
 import { useImportHandlers } from './useImportHandlers';
 import { useAnalyticsMemos } from './useAnalyticsMemos';
-
-// Safe Tauri updater loader
-async function checkTauriUpdate() {
-  if (typeof window === 'undefined' || (!window.__TAURI_INTERNALS__ && !window.__TAURI__)) {
-    return null;
-  }
-  try {
-    const { check } = await import('@tauri-apps/plugin-updater');
-    return await check();
-  } catch (err) {
-    console.error('[UPDATER] Tauri updater check failed:', err);
-    return null;
-  }
-}
+import { useSessionBackupActions } from './useSessionBackupActions';
 
 export function useTradingState() {
-  // 1. Navigation View
+  // 1. Navigation & Global Toast
   const [currentView, setCurrentView] = useState('singleSession');
-
-  // 2. Global Toast System
   const [toastMessage, setToastMessage] = useState(null);
   const toastTimerRef = useRef(null);
   const showToast = useCallback((msg, type = 'info') => {
@@ -64,26 +46,29 @@ export function useTradingState() {
     }, 3500);
   }, []);
 
-  // 3. Multi-Account Management Hook
+  // 2. Multi-Account Management
   const accountState = useAccountState(showToast);
   const { activeAccountId } = accountState;
+  const activeAccountIdRef = useRef(activeAccountId);
+  activeAccountIdRef.current = activeAccountId;
 
-  // 4. Core Logs & Session Date State
+  // 3. Core Logs, Summaries & Session Date State
   const [logs, setLogs] = useState({});
+  const [summaries, setSummaries] = useState({});
   const [sessionDate, setSessionDate] = useState('');
+  const [isLoadingSession, setIsLoadingSession] = useState(true);
   const userLockedSessionDateRef = useRef(false);
-  // Live ref so sync broadcasts can merge with the latest local sessions
-  // (setState updaters run async — a flag set inside them isn't readable synchronously).
   const logsRef = useRef({});
   logsRef.current = logs;
+  const summariesRef = useRef({});
+  summariesRef.current = summaries;
 
-  // Set session date with user intention tracking
   const handleSetSessionDate = useCallback((newDate) => {
     if (newDate) userLockedSessionDateRef.current = true;
     setSessionDate(newDate);
   }, []);
 
-  // 5. User Settings State
+  // 4. User Settings & Timezone
   const [settings, setSettings] = useState({
     dateFormat: 'DD-MM-YY',
     journalTopTradesCount: 2,
@@ -105,100 +90,18 @@ export function useTradingState() {
     r2SecretKey: '',
     timezoneGroundTruth: 'US_EASTERN'
   });
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
-  // 6. User Profile & Cloud Sync State
-  const [userProfile, setUserProfile] = useState(getActiveUserProfile());
-  const [showAuthModal, setShowAuthModal] = useState(false);
-  const [syncState, setSyncState] = useState({ status: userProfile ? 'synced' : 'local_only', message: '' });
-  const [hasUnsyncedChanges, setHasUnsyncedChanges] = useState(false);
-  // Per-account pending sync: edits in Account A must sync Account A even if the
-  // user switches to B before the debounce/background flush fires. A single global
-  // flag + account-at-fire-time previously redirected (or dropped) the pending edit.
-  const pendingSyncAccountsRef = useRef({}); // { [accountId]: { skipFastPath: bool } }
-  const debounceSyncTimersRef = useRef({}); // { [accountId]: timeoutId }
-  // Refs to avoid stale closures in debounced / focus sync paths
-  const activeAccountIdRef = useRef(activeAccountId);
-  activeAccountIdRef.current = activeAccountId;
-  const dailyStatsMapRef = useRef({});
-
-  // Deferred queue + fast debounced push: imports/edits push within ~1.5s
-  // (so the cloud snapshot hash updates promptly) while the 1-min background
-  // interval acts as a safety net. Media-only changes (screenshots) don't alter
-  // the log-content fingerprint, so callers pass { skipFastPath: true } to force
-  // a full delta push instead of hitting the identical-hash fast-path.
-  // The owning account is captured AT CALL TIME so a quick account switch can't
-  // redirect this edit's sync to the wrong account.
-  const queueDeferredSync = useCallback((explicitUpdatedLogs = null, opts = {}) => {
-    const p = getActiveUserProfile();
-    if (!p || p.canCloudSync !== true) {
-      pendingSyncAccountsRef.current = {};
-      setHasUnsyncedChanges(false);
-      return;
-    }
-    const acct = activeAccountIdRef.current || 'default';
-    const prev = pendingSyncAccountsRef.current[acct] || {};
-    pendingSyncAccountsRef.current[acct] = {
-      skipFastPath: prev.skipFastPath || (opts && opts.skipFastPath === true)
-    };
-    setHasUnsyncedChanges(true);
-
-    if (debounceSyncTimersRef.current[acct]) clearTimeout(debounceSyncTimersRef.current[acct]);
-    debounceSyncTimersRef.current[acct] = setTimeout(() => {
-      delete debounceSyncTimersRef.current[acct];
-      const flags = pendingSyncAccountsRef.current[acct] || {};
-      // Stats map belongs to the active account; other accounts rebuild stats
-      // from raw logs inside the push (parseLogFile fallback).
-      const stats = acct === activeAccountIdRef.current ? (dailyStatsMapRef.current || {}) : {};
-      executeTwoTierSync(stats, flags.skipFastPath ? { skipFastPath: true } : {}, acct).then(res => {
-        if (res && res.success) {
-          delete pendingSyncAccountsRef.current[acct];
-        }
-        setHasUnsyncedChanges(Object.keys(pendingSyncAccountsRef.current).length > 0);
-      }).catch(e => console.warn('Debounced sync note:', e));
-    }, 1500);
-  }, []);
-
-  // Clear any pending debounced pushes on unmount
-  useEffect(() => {
-    return () => {
-      for (const t of Object.values(debounceSyncTimersRef.current)) clearTimeout(t);
-      debounceSyncTimersRef.current = {};
-    };
-  }, []);
-
-  const handleAuthenticatedUser = useCallback((profile) => {
-    setUserProfile(profile);
-    if (profile && profile.canCloudSync === true) {
-      executeTwoTierSync({}, { force: true }, activeAccountId);
-    }
-  }, [activeAccountId]);
-
-  // 7. Timezone State
   const [timezone, setTimezone] = useState(getTimezone());
+  const timezoneRef = useRef(timezone);
+  timezoneRef.current = timezone;
 
-  // 8. Modals & Version Gate State
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState('');
-  const [versionStatus, setVersionStatus] = useState(null);
-  const [activeBroadcast, setActiveBroadcast] = useState(null);
-  const [licenseCheck, setLicenseCheck] = useState(null);
-  const [showLicenseModal, setShowLicenseModal] = useState(false);
-
-  const handleDismissBroadcast = useCallback(() => {
-    if (activeBroadcast?.id) {
-      dismissBroadcast(activeBroadcast.id);
-    }
-    setActiveBroadcast(null);
-  }, [activeBroadcast]);
-
-  // 9. Session Drawer & Tab State
-  // Archived journal notes are read-only (writing UI removed — preserved for history)
+  // 5. Session Drawer & View-Specific UI State
   const [archivedJournalNote, setArchivedJournalNote] = useState('');
   const [editingSessionLog, setEditingSessionLog] = useState('');
   const [expandedStockFills, setExpandedStockFills] = useState({});
   const [sessionTab, setSessionTab] = useState('stocks');
-
-  // 10. Dashboard & View Specific State
   const [dashboardMonthFilter, setDashboardMonthFilter] = useState('ALL');
   const [stockViewMode, setStockViewMode] = useState('simple');
   const [selectedStockTicker, setSelectedStockTicker] = useState(null);
@@ -206,16 +109,61 @@ export function useTradingState() {
   const [customStockSearchInput, setCustomStockSearchInput] = useState('');
   const [heatmapActiveOnly, setHeatmapActiveOnly] = useState(true);
   const [selectedHeatmapYear, setSelectedHeatmapYear] = useState(new Date().getFullYear());
-
-  // 11. Calendar Popovers State
   const [showSessionCalendar, setShowSessionCalendar] = useState(false);
   const [sessionPopYear, setSessionPopYear] = useState(new Date().getFullYear());
   const [sessionPopMonth, setSessionPopMonth] = useState(new Date().getMonth());
   const sessionCalendarRef = useRef(null);
+  const [deleteConfirmationDate, setDeleteConfirmationDate] = useState(null);
 
-  // 12. Modular Screenshot Handlers Hook
-  // Wired to the deferred sync queue: screenshot add/remove changes no log
-  // content, so it requests a fast-path bypass to guarantee the media push.
+  // 6. Per-Day Summary Helpers
+  const upsertDaySummary = useCallback((dateStr, rawContent, acct = activeAccountIdRef.current) => {
+    if (!dateStr || !rawContent) return;
+    try {
+      const s = settingsRef.current || {};
+      const tz = timezoneRef.current || 'US_EASTERN';
+      const analysis = parseLogFile(rawContent, 0, false, s.dateFormat, tz, s.journalTopTradesCount ?? 2);
+      if (!analysis) return;
+      const summary = extractDaySummary(analysis, getLogContentFingerprint(rawContent), s.dateFormat, tz);
+      if (!summary) return;
+      const next = { ...summariesRef.current, [dateStr]: summary };
+      summariesRef.current = next;
+      setSummaries(next);
+      saveSummariesToStorage(next, acct).catch(() => {});
+    } catch (e) {
+      console.warn(`Summary update warning for ${dateStr}:`, e);
+    }
+  }, []);
+
+  const removeDaySummary = useCallback((dateStr, acct = activeAccountIdRef.current) => {
+    if (!dateStr || !summariesRef.current[dateStr]) return;
+    const next = { ...summariesRef.current };
+    delete next[dateStr];
+    summariesRef.current = next;
+    setSummaries(next);
+    saveSummariesToStorage(next, acct).catch(() => {});
+  }, []);
+
+  // 7. Cloud Sync State
+  const dailyStatsMapRef = useRef({});
+  const importHandlersRef = useRef(null);
+  const cloudSync = useCloudSyncState({
+    activeAccountId,
+    activeAccountIdRef,
+    logsRef,
+    setLogs,
+    dailyStatsMap: dailyStatsMapRef.current,
+    dailyStatsMapRef,
+    setSessionDate,
+    userLockedSessionDateRef,
+    importHandlersRef
+  });
+  const { userProfile, queueDeferredSync } = cloudSync;
+
+  // 8. Governance (Updates, Version Gate, Broadcasts, Licensing)
+  const governance = useAppGovernance({ activeAccountId, userProfile, showToast });
+  const { licenseCheck } = governance;
+
+  // 9. Screenshots & Imports
   const screenshotHandlers = useScreenshotHandlers({
     sessionDate,
     licenseCheck,
@@ -225,7 +173,6 @@ export function useTradingState() {
     activeAccountId
   });
 
-  // 13. Modular Import Handlers Hook
   const importHandlers = useImportHandlers({
     logs,
     setLogs,
@@ -235,12 +182,15 @@ export function useTradingState() {
     licenseCheck,
     showToast,
     onQueueSync: queueDeferredSync,
+    onSummaryUpsert: upsertDaySummary,
     activeAccountId
   });
+  importHandlersRef.current = importHandlers;
 
-  // 14. Modular Analytics Memos Hook
+  // 10. Analytics Memos
   const analyticsMemos = useAnalyticsMemos({
     logs,
+    summaries,
     sessionDate,
     settings,
     timezone,
@@ -250,21 +200,17 @@ export function useTradingState() {
     heatmapActiveOnly
   });
   const { dailyStatsMap, overallAnalytics, singleSessionAnalytics, availableMonths } = analyticsMemos;
-  // Keep ref fresh for the debounced push path above
   dailyStatsMapRef.current = dailyStatsMap;
 
-  // =========================================================================
-  // LIFECYCLE & SYNC EFFECTS
-  // =========================================================================
-
-  // Initial Load from Storage & Account Switch Listener (with race condition protection)
+  // 11. Boot & Account Switch Initialization (Summaries + Active Session Only)
   useEffect(() => {
     let isCurrent = true;
 
-    // Synchronously wipe ALL account-specific state before any async work begins
-    // This prevents stale data from a previous account from being visible even momentarily
     setLogs({});
+    setSummaries({});
+    summariesRef.current = {};
     setSessionDate('');
+    setIsLoadingSession(true);
     setArchivedJournalNote('');
     setEditingSessionLog('');
     userLockedSessionDateRef.current = false;
@@ -273,21 +219,41 @@ export function useTradingState() {
     async function initData() {
       try {
         cleanExpiredBackupRevisions(14, activeAccountId);
-        const loadedSettings = await loadSettingsFromStorage();
+        const [loadedSettings, loadedSummaries, logDates] = await Promise.all([
+          loadSettingsFromStorage(),
+          loadSummariesFromStorage(activeAccountId),
+          listLogDatesFromStorage(activeAccountId)
+        ]);
         if (!isCurrent) return;
+
+        const effectiveSettings = loadedSettings ? { ...settingsRef.current, ...loadedSettings } : settingsRef.current;
         if (loadedSettings) {
           setSettings(prev => ({ ...prev, ...loadedSettings }));
         }
 
-        const loadedLogs = await loadLogsFromStorage(activeAccountId);
-        if (!isCurrent) return;
+        const safeSummaries = (loadedSummaries && typeof loadedSummaries === 'object') ? loadedSummaries : {};
+        summariesRef.current = safeSummaries;
+        setSummaries(safeSummaries);
 
-        if (loadedLogs && Object.keys(loadedLogs).length > 0) {
-          setLogs(loadedLogs);
-          const sortedDates = Object.keys(loadedLogs).sort().reverse();
-          const defaultSession = sortedDates[0];
+        const allDates = Array.from(new Set([
+          ...(Array.isArray(logDates) ? logDates : []),
+          ...Object.keys(safeSummaries)
+        ])).sort().reverse();
+
+        if (allDates.length > 0) {
+          const defaultSession = allDates[0];
+          const latestRaw = await loadSingleLogFromStorage(defaultSession, activeAccountId);
+          if (!isCurrent) return;
+
+          if (latestRaw) {
+            setLogs({ [defaultSession]: latestRaw });
+            if (!safeSummaries[defaultSession] || safeSummaries[defaultSession].v !== 2) {
+              upsertDaySummary(defaultSession, latestRaw, activeAccountId);
+            }
+          }
           setSessionDate(defaultSession);
           importHandlers.setSelectedDate(defaultSession);
+          setIsLoadingSession(false);
 
           const firstYear = parseInt(defaultSession.split('-')[0], 10);
           if (!isNaN(firstYear)) {
@@ -295,207 +261,89 @@ export function useTradingState() {
             setSessionPopYear(firstYear);
             importHandlers.setImportPopYear(firstYear);
           }
+
+          const missingDates = (logDates || []).filter(d => d !== defaultSession && (!safeSummaries[d] || safeSummaries[d].v !== 2));
+          if (missingDates.length > 0) {
+            (async () => {
+              let working = { ...summariesRef.current };
+              const BATCH_SIZE = 5;
+              for (let i = 0; i < missingDates.length; i += BATCH_SIZE) {
+                if (!isCurrent) return;
+                const batch = missingDates.slice(i, i + BATCH_SIZE);
+                for (const d of batch) {
+                  const raw = await loadSingleLogFromStorage(d, activeAccountId);
+                  if (!isCurrent) return;
+                  if (raw) {
+                    try {
+                      const tz = timezoneRef.current || 'US_EASTERN';
+                      const analysis = parseLogFile(raw, 0, false, effectiveSettings.dateFormat, tz, effectiveSettings.journalTopTradesCount ?? 2);
+                      const summary = extractDaySummary(analysis, getLogContentFingerprint(raw), effectiveSettings.dateFormat, tz);
+                      if (summary) working[d] = summary;
+                    } catch (e) { }
+                  }
+                }
+                summariesRef.current = { ...working };
+                setSummaries(summariesRef.current);
+                await new Promise(r => setTimeout(r, 10));
+              }
+              if (isCurrent) {
+                await saveSummariesToStorage(summariesRef.current, activeAccountId);
+              }
+            })();
+          }
         } else {
-          // Account has no logs yet (clean slate)
           setLogs({});
           const today = new Date().toISOString().slice(0, 10);
           setSessionDate(today);
           importHandlers.setSelectedDate(today);
+          setIsLoadingSession(false);
         }
 
         const profile = getActiveUserProfile();
         if (!isCurrent) return;
-        setUserProfile(profile);
+        cloudSync.setUserProfile(profile);
 
         if (profile && profile.canCloudSync === true) {
           const syncRes = await executeTwoTierSync({}, {}, activeAccountId);
           if (!isCurrent) return;
-          if (syncRes && syncRes.syncedLogs && Object.keys(syncRes.syncedLogs).length > 0) {
-            setLogs(syncRes.syncedLogs);
+          if (syncRes && syncRes.hasNewLogs && syncRes.syncedLogs && Object.keys(syncRes.syncedLogs).length > 0) {
+            setLogs(prev => ({ ...prev, ...syncRes.syncedLogs }));
+            const nextSummaries = { ...summariesRef.current };
+            let updatedAny = false;
+            for (const [d, raw] of Object.entries(syncRes.syncedLogs)) {
+              if (!raw) continue;
+              const fp = getLogContentFingerprint(raw);
+              if (!nextSummaries[d] || nextSummaries[d].fingerprint !== fp) {
+                try {
+                  const tz = timezoneRef.current || 'US_EASTERN';
+                  const analysis = parseLogFile(raw, 0, false, effectiveSettings.dateFormat, tz, effectiveSettings.journalTopTradesCount ?? 2);
+                  const summary = extractDaySummary(analysis, fp, effectiveSettings.dateFormat, tz);
+                  if (summary) {
+                    nextSummaries[d] = summary;
+                    updatedAny = true;
+                  }
+                } catch (e) { }
+              }
+            }
+            if (updatedAny) {
+              summariesRef.current = nextSummaries;
+              setSummaries(nextSummaries);
+              saveSummariesToStorage(nextSummaries, activeAccountId).catch(() => {});
+            }
           }
         }
       } catch (err) {
         if (!isCurrent) return;
         console.error("Initialization error:", err);
+        setIsLoadingSession(false);
       }
     }
     initData();
 
-    return () => {
-      isCurrent = false;
-    };
+    return () => { isCurrent = false; };
   }, [activeAccountId]);
 
-  // Listen to sync broadcasts without overriding user-picked dates and isolated by account
-  useEffect(() => {
-    const unsubscribe = subscribeSyncStatus((statusPayload) => {
-      // ── ACCOUNT GUARD: discard ALL data that belongs to a different account ──
-      // This must be the very first check. Even profile updates from another
-      // account's sync cycle must not trigger a state update for this account.
-      const payloadAccountId = statusPayload.accountId;
-      if (payloadAccountId && payloadAccountId !== activeAccountId) {
-        return;
-      }
-
-      setSyncState(statusPayload);
-      if (statusPayload.profile !== undefined) {
-        setUserProfile(prev => {
-          if (!prev && !statusPayload.profile) return null;
-          if (!prev || !statusPayload.profile) return statusPayload.profile;
-          if (
-            prev.id === statusPayload.profile.id &&
-            prev.canCloudSync === statusPayload.profile.canCloudSync &&
-            prev.dailyImageLimit === statusPayload.profile.dailyImageLimit &&
-            prev.planTier === statusPayload.profile.planTier &&
-            prev.isBlocked === statusPayload.profile.isBlocked &&
-            prev.name === statusPayload.profile.name &&
-            prev.email === statusPayload.profile.email &&
-            prev.avatarUrl === statusPayload.profile.avatarUrl
-          ) {
-            return prev;
-          }
-          // If upgraded to cloud sync, trigger immediate sync
-          if (prev && !prev.canCloudSync && statusPayload.profile.canCloudSync) {
-            setTimeout(() => {
-              executeTwoTierSync({}, { force: true }, activeAccountId);
-            }, 150);
-          }
-          return statusPayload.profile;
-        });
-      }
-
-      if (statusPayload.syncedLogs && Object.keys(statusPayload.syncedLogs).length > 0) {
-        // NON-DESTRUCTIVE merge: preserve any local session saved while a sync
-        // was in flight (e.g. user imported during the push loop). A blind
-        // setLogs(syncedLogs) wiped just-added sessions (disappearing-session bug).
-        // Cross-account bleed is already prevented by the account guard above,
-        // so `prev` here is strictly same-account data; tombstoned sessions stay excluded.
-        const tombstones = getDeletedSessionsTombstones(activeAccountIdRef.current);
-        const prevLogs = logsRef.current || {};
-        const merged = { ...statusPayload.syncedLogs };
-        for (const [date, content] of Object.entries(prevLogs)) {
-          if (!tombstones[date] && merged[date] === undefined && content !== undefined) {
-            merged[date] = content; // retain newly imported/edited session
-          }
-        }
-        setLogs(merged);
-        // Derive date pinning from the merged set (not the stale payload alone)
-        // so the user is never kicked off a just-saved session.
-        const sorted = Object.keys(merged).sort().reverse();
-
-        // ONLY change date if user has not manually locked their selected date
-        if (sorted.length > 0) {
-          setSessionDate(prev => {
-            if (prev && merged[prev] !== undefined) return prev;
-            if (userLockedSessionDateRef.current && prev) return prev;
-            return (prev && merged[prev]) ? prev : sorted[0];
-          });
-          importHandlers.setSelectedDate(prev => {
-            if (prev && merged[prev] !== undefined) return prev;
-            if (importHandlers.isDateManuallyLockedRef.current && prev) return prev;
-            return (prev && merged[prev]) ? prev : sorted[0];
-          });
-        }
-      }
-    });
-    return unsubscribe;
-  }, [activeAccountId]);
-
-  // Deferred Background Sync (Flushes every 1 min ONLY if actual changes occurred)
-  // Drains the per-account pending map so edits made before an account switch
-  // still sync under their owning account (not the currently viewed one).
-  useEffect(() => {
-    const syncInterval = setInterval(() => {
-      const pendingAccts = Object.keys(pendingSyncAccountsRef.current);
-      if (pendingAccts.length === 0) return;
-      const p = getActiveUserProfile();
-      if (!p || p.canCloudSync !== true) {
-        pendingSyncAccountsRef.current = {};
-        setHasUnsyncedChanges(false);
-        return;
-      }
-      for (const acct of pendingAccts) {
-        const flags = pendingSyncAccountsRef.current[acct] || {};
-        const stats = acct === activeAccountId ? (dailyStatsMap || {}) : {};
-        executeTwoTierSync(stats, flags.skipFastPath ? { skipFastPath: true } : {}, acct).then(res => {
-          if (res && res.success) {
-            delete pendingSyncAccountsRef.current[acct];
-          }
-          setHasUnsyncedChanges(Object.keys(pendingSyncAccountsRef.current).length > 0);
-        }).catch(e => console.warn('Deferred sync note:', e));
-      }
-    }, 60 * 1000);
-
-    return () => clearInterval(syncInterval);
-  }, [dailyStatsMap, activeAccountId]);
-
-  // Window Focus Sync (Rate-limited to 60s cooldown, always targets active account)
-  useEffect(() => {
-    const lastFocusSyncTimeRef = { current: 0 };
-    const handleWindowFocus = () => {
-      const now = Date.now();
-      if (now - lastFocusSyncTimeRef.current < 60000) return;
-      lastFocusSyncTimeRef.current = now;
-
-      const acct = activeAccountIdRef.current;
-      // Refresh latest profile entitlements on focus (e.g. admin enabled cloud sync)
-      refreshUserProfile().then(refreshed => {
-        const p = refreshed || getActiveUserProfile();
-        if (p && p.canCloudSync === true) {
-          executeTwoTierSync({}, {}, acct);
-        }
-      }).catch(() => {
-        const p = getActiveUserProfile();
-        if (p && p.canCloudSync === true) {
-          executeTwoTierSync({}, {}, acct);
-        }
-      });
-    };
-    window.addEventListener('focus', handleWindowFocus);
-    return () => window.removeEventListener('focus', handleWindowFocus);
-  }, []);
-
-  // Silent Background Auto-Updater
-  useEffect(() => {
-    async function runSilentUpdate() {
-      try {
-        await checkAndApplySilentUpdate(false, null);
-      } catch (e) { }
-    }
-    const timer = setTimeout(runSilentUpdate, 3500);
-    const interval = setInterval(runSilentUpdate, 30 * 60 * 1000);
-    return () => {
-      clearTimeout(timer);
-      clearInterval(interval);
-    };
-  }, []);
-
-  // Version Gate & Expiry Checker + Broadcast Announcement + Profile Entitlements Refresh
-  useEffect(() => {
-    checkAppVersionStatus().then(status => {
-      if (status) setVersionStatus(status);
-    });
-    fetchActiveBroadcast().then(b => {
-      if (b) setActiveBroadcast(b);
-    });
-    // Silently refresh entitlements on startup/account switch. Do NOT force a
-    // sync here — initData above already owns the startup sync. Firing a second
-    // forced sync here double-triggered the 45s push loop on every launch.
-    // (Entitlement upgrades mid-session are picked up via the sync broadcast.)
-    refreshUserProfile().catch(() => { });
-  }, [activeAccountId]);
-
-  // Licensing & Access Checker
-  const handleRecheckLicense = async () => {
-    const res = await checkLicenseAndAccess(userProfile);
-    if (res) setLicenseCheck(res);
-  };
-
-  useEffect(() => {
-    handleRecheckLicense();
-  }, [userProfile]);
-
-  // Outside Click Listener for Session Calendar Popover
+  // 12. Outside Click Listener for Calendar Popovers
   useEffect(() => {
     function handleClickOutside(event) {
       if (sessionCalendarRef.current && !sessionCalendarRef.current.contains(event.target)) {
@@ -509,61 +357,73 @@ export function useTradingState() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [importHandlers.importCalendarRef]);
 
-  // Session-Specific Assets Loading (Decoupled from editing text updates)
+  // 13. On-Demand Session Assets & Raw Log Loader
   useEffect(() => {
     if (!sessionDate) return;
+    let isCurrent = true;
     async function loadSessionAssets() {
+      const needsLogFetch = !logsRef.current[sessionDate];
+      if (needsLogFetch) setIsLoadingSession(true);
       try {
-        // Archived notes: read-only display (journal writing removed)
         const archivedNote = await loadJournalFromStorage(sessionDate, activeAccountId);
+        if (!isCurrent) return;
         setArchivedJournalNote(archivedNote || '');
 
         let imgs = await loadScreenshotsFromStorage(sessionDate, activeAccountId);
         if (!imgs || imgs.length === 0) {
           imgs = await fetchOnDemandSessionScreenshots(sessionDate, activeAccountId);
         }
+        if (!isCurrent) return;
         screenshotHandlers.setSessionScreenshots(imgs || []);
 
-        if (logs[sessionDate]) {
-          setEditingSessionLog(logs[sessionDate]);
+        if (logsRef.current[sessionDate]) {
+          setEditingSessionLog(logsRef.current[sessionDate]);
         } else {
-          const fetchedLog = await fetchOnDemandSessionLog(sessionDate, activeAccountId);
-          if (fetchedLog) {
-            setLogs(prev => ({ ...prev, [sessionDate]: fetchedLog }));
-            setEditingSessionLog(fetchedLog);
+          const diskLog = await loadSingleLogFromStorage(sessionDate, activeAccountId);
+          if (!isCurrent) return;
+          if (diskLog) {
+            setLogs(prev => ({ ...prev, [sessionDate]: diskLog }));
+            setEditingSessionLog(diskLog);
+          } else {
+            const fetchedLog = await fetchOnDemandSessionLog(sessionDate, activeAccountId);
+            if (!isCurrent) return;
+            if (fetchedLog) {
+              setLogs(prev => ({ ...prev, [sessionDate]: fetchedLog }));
+              setEditingSessionLog(fetchedLog);
+              upsertDaySummary(sessionDate, fetchedLog, activeAccountId);
+            } else {
+              setEditingSessionLog('');
+            }
           }
         }
       } catch (e) {
         console.error("Error loading session assets:", e);
+      } finally {
+        if (isCurrent && needsLogFetch) setIsLoadingSession(false);
       }
     }
     loadSessionAssets();
+    return () => { isCurrent = false; };
   }, [sessionDate, activeAccountId]);
 
-  // Keep editing text in sync if logs object changes
   useEffect(() => {
     if (sessionDate && logs[sessionDate] && !editingSessionLog) {
       setEditingSessionLog(logs[sessionDate]);
     }
   }, [sessionDate, logs]);
 
-  // Auto-select first stock ticker when navigating to stock analysis view
+  // 14. Stock Analysis Ticker Metadata
   useEffect(() => {
-    if (currentView === 'stockAnalysis') {
-      if (!selectedStockTicker && overallAnalytics?.tickerStats?.length > 0) {
-        setSelectedStockTicker(overallAnalytics.tickerStats[0].symbol);
-      }
+    if (currentView === 'stockAnalysis' && !selectedStockTicker && overallAnalytics?.tickerStats?.length > 0) {
+      setSelectedStockTicker(overallAnalytics.tickerStats[0].symbol);
     }
   }, [currentView, overallAnalytics, selectedStockTicker]);
 
-  // Fetch Live Stock Market Metadata from Finviz
   useEffect(() => {
     if (selectedStockTicker) {
       fetchStockMarketData(selectedStockTicker).then(data => {
         if (data) setStockMarketMeta(data);
-      }).catch(err => {
-        console.warn("Finviz metadata fetch failed:", err);
-      });
+      }).catch(err => console.warn("Finviz metadata fetch failed:", err));
     }
   }, [selectedStockTicker]);
 
@@ -572,16 +432,11 @@ export function useTradingState() {
     if (sym) {
       fetchStockMarketData(sym, true).then(data => {
         if (data) setStockMarketMeta(data);
-      }).catch(err => {
-        console.warn("Finviz metadata refresh failed:", err);
-      });
+      }).catch(err => console.warn("Finviz metadata refresh failed:", err));
     }
   }, [selectedStockTicker]);
 
-  // =========================================================================
-  // ACTIONS & HANDLERS
-  // =========================================================================
-
+  // 15. User Actions
   const handleTimezoneChange = useCallback((newZone) => {
     setTimezone(newZone);
     setTimezoneSetting(newZone);
@@ -590,7 +445,6 @@ export function useTradingState() {
 
   const handleSaveSettings = useCallback(async (newSettings) => {
     const updated = { ...newSettings };
-    // Drop the retired journal-writing flag if present in older stored settings
     if ('enableJournal' in updated) delete updated.enableJournal;
     setSettings(updated);
     await saveSettingsToStorage(updated);
@@ -603,9 +457,7 @@ export function useTradingState() {
       setDashboardMonthFilter(availableMonths[0]);
     } else {
       const idx = availableMonths.indexOf(dashboardMonthFilter);
-      if (idx < availableMonths.length - 1) {
-        setDashboardMonthFilter(availableMonths[idx + 1]);
-      }
+      if (idx < availableMonths.length - 1) setDashboardMonthFilter(availableMonths[idx + 1]);
     }
   }, [availableMonths, dashboardMonthFilter]);
 
@@ -615,9 +467,7 @@ export function useTradingState() {
       setDashboardMonthFilter(availableMonths[availableMonths.length - 1]);
     } else {
       const idx = availableMonths.indexOf(dashboardMonthFilter);
-      if (idx > 0) {
-        setDashboardMonthFilter(availableMonths[idx - 1]);
-      }
+      if (idx > 0) setDashboardMonthFilter(availableMonths[idx - 1]);
     }
   }, [availableMonths, dashboardMonthFilter]);
 
@@ -625,9 +475,10 @@ export function useTradingState() {
     if (!sessionDate || !editingSessionLog.trim()) return;
     await saveLogToStorage(sessionDate, editingSessionLog, activeAccountId);
     setLogs(prev => ({ ...prev, [sessionDate]: editingSessionLog }));
+    upsertDaySummary(sessionDate, editingSessionLog, activeAccountId);
     showToast(`Session log re-parsed for ${sessionDate}!`, "success");
     queueDeferredSync();
-  }, [sessionDate, editingSessionLog, showToast, queueDeferredSync, activeAccountId]);
+  }, [sessionDate, editingSessionLog, showToast, queueDeferredSync, activeAccountId, upsertDaySummary]);
 
   const handleCopyRawLog = useCallback((text) => {
     navigator.clipboard.writeText(text);
@@ -638,11 +489,7 @@ export function useTradingState() {
     setExpandedStockFills(prev => ({ ...prev, [symbol]: !prev[symbol] }));
   }, []);
 
-  const [deleteConfirmationDate, setDeleteConfirmationDate] = useState(null);
-
-  const handleDeleteLog = useCallback((date) => {
-    setDeleteConfirmationDate(date);
-  }, []);
+  const handleDeleteLog = useCallback((date) => setDeleteConfirmationDate(date), []);
 
   const handleConfirmDeleteLog = useCallback(async () => {
     if (!deleteConfirmationDate) return;
@@ -651,106 +498,31 @@ export function useTradingState() {
     const updated = { ...logs };
     delete updated[date];
     setLogs(updated);
-    const remaining = Object.keys(updated).sort().reverse();
+    removeDaySummary(date, activeAccountId);
+    const remaining = Array.from(new Set([
+      ...Object.keys(updated),
+      ...Object.keys(summariesRef.current || {})
+    ])).sort().reverse();
     setSessionDate(remaining[0] || '');
     setDeleteConfirmationDate(null);
     showToast(`Session ${date} deleted.`, "info");
     await deleteSessionFromCloud(date, activeAccountId);
-  }, [deleteConfirmationDate, logs, showToast, activeAccountId]);
+  }, [deleteConfirmationDate, logs, showToast, activeAccountId, removeDaySummary]);
 
-  const handleExportCSV = useCallback(() => {
-    if (!singleSessionAnalytics || !singleSessionAnalytics.allExecutions) return;
-    const headers = ["Timestamp", "Action", "Symbol", "Qty", "Price", "Route", "OrderDesc"];
-    const rows = singleSessionAnalytics.allExecutions.map(e => [
-      formatTimeLabel(e.dateObj, timezone),
-      e.action,
-      e.symbol,
-      e.execQty,
-      e.execPrice,
-      e.route,
-      `"${(e.orderDesc || '').replace(/"/g, '""')}"`
-    ]);
-    const csvString = [headers.join(","), ...rows.map(r => r.join(","))].join("\n");
-    const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `HammerPro_Trades_${sessionDate}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    showToast("CSV export downloaded!", "success");
-  }, [singleSessionAnalytics, sessionDate, timezone, showToast]);
-
-  const handlePrintReport = useCallback(() => {
-    window.print();
-  }, []);
-
-  const handleManualCheckUpdate = useCallback(async () => {
-    setCheckingUpdate(true);
-    setUpdateStatus("Connecting to release server...");
-    try {
-      const update = await checkTauriUpdate();
-      if (update && update.available) {
-        setUpdateStatus(`Update available: v${update.version}. Downloading in background...`);
-        await update.downloadAndInstall();
-        setUpdateStatus(`Update v${update.version} ready! Restart Hammer Pro Journal to apply.`);
-        showToast(`Update v${update.version} downloaded! Restart app to apply.`, "success");
-      } else {
-        setUpdateStatus(`You are running the latest version of ${APP_FULL_NAME}.`);
-        showToast("You are on the latest version!", "info");
-      }
-    } catch (e) {
-      console.error('[UPDATER] Manual update check error:', e);
-      setUpdateStatus("Update check completed. Running latest build.");
-      showToast("Running latest version.", "info");
-    } finally {
-      setCheckingUpdate(false);
-    }
-  }, [showToast]);
-
-  const handleExportBackup = useCallback(async () => {
-    try {
-      const snapshot = await createFullBackupSnapshot(activeAccountId);
-      const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      const accountSuffix = activeAccountId && activeAccountId !== 'default' ? `_${activeAccountId}` : '';
-      link.download = `HammerPro_Backup${accountSuffix}_${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-      showToast("Full backup archive downloaded!", "success");
-    } catch (err) {
-      showToast("Backup export failed.", "error");
-    }
-  }, [showToast, activeAccountId]);
-
-  const handleImportBackup = useCallback(async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const parsed = JSON.parse(evt.target.result);
-        const res = await restoreBackupSnapshot(parsed);
-        if (res) {
-          showToast("Backup restored! Reloading data...", "success");
-          setTimeout(() => window.location.reload(), 1200);
-        }
-      } catch (err) {
-        showToast("Failed to parse backup JSON file.", "error");
-      }
-    };
-    reader.readAsText(file);
-  }, [showToast]);
+  const backupActions = useSessionBackupActions({
+    singleSessionAnalytics,
+    sessionDate,
+    timezone,
+    activeAccountId,
+    showToast
+  });
 
   return {
     currentView,
     setCurrentView,
     logs,
     sessionDate,
+    isLoadingSession,
     setSessionDate: handleSetSessionDate,
     selectedDate: importHandlers.selectedDate,
     setSelectedDate: importHandlers.handleSelectImportDate,
@@ -761,24 +533,14 @@ export function useTradingState() {
     sessionScreenshots: screenshotHandlers.sessionScreenshots,
     activeLightboxImg: screenshotHandlers.activeLightboxImg,
     setActiveLightboxImg: screenshotHandlers.setActiveLightboxImg,
-    userProfile,
-    setUserProfile,
-    showAuthModal,
-    setShowAuthModal,
-    syncState,
-    hasUnsyncedChanges,
     archivedJournalNote,
     editingSessionLog,
     setEditingSessionLog,
     expandedStockFills,
     sessionTab,
     setSessionTab,
+    settings,
     timezone,
-    showPreImportModal: importHandlers.showPreImportModal,
-    setShowPreImportModal: importHandlers.setShowPreImportModal,
-    preImportReport: importHandlers.preImportReport,
-    checkingUpdate,
-    updateStatus,
     dashboardMonthFilter,
     setDashboardMonthFilter,
     stockViewMode,
@@ -786,35 +548,65 @@ export function useTradingState() {
     selectedStockTicker,
     setSelectedStockTicker,
     stockMarketMeta,
+    handleRefreshStockMeta,
     customStockSearchInput,
     setCustomStockSearchInput,
     heatmapActiveOnly,
     setHeatmapActiveOnly,
     selectedHeatmapYear,
     setSelectedHeatmapYear,
-    availableYears: analyticsMemos.availableYears,
+    showPreImportModal: importHandlers.showPreImportModal,
+    setShowPreImportModal: importHandlers.setShowPreImportModal,
+    preImportReport: importHandlers.preImportReport,
+    deleteConfirmationDate,
+    setDeleteConfirmationDate,
+    toastMessage,
+    showToast,
+    checkingUpdate: governance.checkingUpdate,
+    updateStatus: governance.updateStatus,
+    versionStatus: governance.versionStatus,
+    activeBroadcast: governance.activeBroadcast,
+    handleDismissBroadcast: governance.handleDismissBroadcast,
+    licenseCheck: governance.licenseCheck,
+    showLicenseModal: governance.showLicenseModal,
+    setShowLicenseModal: governance.setShowLicenseModal,
+    handleRecheckLicense: governance.handleRecheckLicense,
+    userProfile: cloudSync.userProfile,
+    setUserProfile: cloudSync.setUserProfile,
+    showAuthModal: cloudSync.showAuthModal,
+    setShowAuthModal: cloudSync.setShowAuthModal,
+    syncState: cloudSync.syncState,
+    hasUnsyncedChanges: cloudSync.hasUnsyncedChanges,
+    handleAuthenticatedUser: cloudSync.handleAuthenticatedUser,
+    accounts: accountState.accounts,
+    activeAccountId: accountState.activeAccountId,
+    activeAccount: accountState.activeAccount,
+    showAccountsModal: accountState.showAccountsModal,
+    setShowAccountsModal: accountState.setShowAccountsModal,
+    handleSwitchAccount: accountState.handleSwitchAccount,
+    handleCreateAccount: accountState.handleCreateAccount,
+    handleUpdateAccount: accountState.handleUpdateAccount,
+    handleDeleteAccount: accountState.handleDeleteAccount,
     showSessionCalendar,
     setShowSessionCalendar,
-    showImportCalendar: importHandlers.showImportCalendar,
-    setShowImportCalendar: importHandlers.setShowImportCalendar,
     sessionPopYear,
     setSessionPopYear,
     sessionPopMonth,
     setSessionPopMonth,
+    sessionCalendarRef,
+    showImportCalendar: importHandlers.showImportCalendar,
+    setShowImportCalendar: importHandlers.setShowImportCalendar,
     importPopYear: importHandlers.importPopYear,
     setImportPopYear: importHandlers.setImportPopYear,
     importPopMonth: importHandlers.importPopMonth,
     setImportPopMonth: importHandlers.setImportPopMonth,
-    sessionCalendarRef,
     importCalendarRef: importHandlers.importCalendarRef,
-    settings,
-    toastMessage,
-    showToast,
-    dailyStatsMap: analyticsMemos.dailyStatsMap,
-    singleSessionAnalytics: analyticsMemos.singleSessionAnalytics,
-    availableMonths: analyticsMemos.availableMonths,
+    dailyStatsMap,
+    singleSessionAnalytics,
+    availableMonths,
+    availableYears: analyticsMemos.availableYears,
     filteredDashboardAnalytics: analyticsMemos.filteredDashboardAnalytics,
-    overallAnalytics: analyticsMemos.overallAnalytics,
+    overallAnalytics,
     hourlyAnalytics: analyticsMemos.hourlyAnalytics,
     selectedStockPersonalHistory: analyticsMemos.selectedStockPersonalHistory,
     globalECNAnalytics: analyticsMemos.globalECNAnalytics,
@@ -827,43 +619,21 @@ export function useTradingState() {
     handleSaveEditedSessionLog,
     handleCopyRawLog,
     toggleStockFillDrawer,
-    handleFileSelect: importHandlers.handleFileSelect,
-    handleRemovePendingScreenshot: importHandlers.handleRemovePendingScreenshot,
     handleInlineScreenshotSelect: screenshotHandlers.handleInlineScreenshotSelect,
     handleDeleteSessionScreenshot: screenshotHandlers.handleDeleteSessionScreenshot,
+    handlePasteChange: importHandlers.handlePasteChange,
+    handleFileSelect: importHandlers.handleFileSelect,
+    handleRemovePendingScreenshot: importHandlers.handleRemovePendingScreenshot,
     handleTriggerPreImport: importHandlers.handleTriggerPreImport,
     handleTriggerManualPreImport: importHandlers.handleTriggerManualPreImport,
     handleConfirmImport: importHandlers.handleConfirmImport,
     handleSaveManualSession: importHandlers.handleSaveManualSession,
-    handlePasteChange: importHandlers.handlePasteChange,
-    handleRefreshStockMeta,
     handleDeleteLog,
-    deleteConfirmationDate,
-    setDeleteConfirmationDate,
     handleConfirmDeleteLog,
-    handleExportCSV,
-    handlePrintReport,
-    handleManualCheckUpdate,
-    handleExportBackup,
-    handleImportBackup,
-    versionStatus,
-    activeBroadcast,
-    handleDismissBroadcast,
-    licenseCheck,
-    handleRecheckLicense,
-    showLicenseModal,
-    setShowLicenseModal,
-    handleAuthenticatedUser,
-
-    // Multi-Account Additions
-    accounts: accountState.accounts,
-    activeAccountId: accountState.activeAccountId,
-    activeAccount: accountState.activeAccount,
-    showAccountsModal: accountState.showAccountsModal,
-    setShowAccountsModal: accountState.setShowAccountsModal,
-    handleSwitchAccount: accountState.handleSwitchAccount,
-    handleCreateAccount: accountState.handleCreateAccount,
-    handleUpdateAccount: accountState.handleUpdateAccount,
-    handleDeleteAccount: accountState.handleDeleteAccount
+    handleExportCSV: backupActions.handleExportCSV,
+    handlePrintReport: backupActions.handlePrintReport,
+    handleManualCheckUpdate: governance.handleManualCheckUpdate,
+    handleExportBackup: backupActions.handleExportBackup,
+    handleImportBackup: backupActions.handleImportBackup
   };
 }

@@ -78,20 +78,20 @@ export function ImportLogsView({
   const [manualTickers, setManualTickers] = useState('');
   const [manualNotes, setManualNotes] = useState('');
 
-  // Extract available months from logs
+  // Extract available months from summaries + loaded logs
   const availableMonths = useMemo(() => {
     const months = new Set();
-    Object.keys(logs || {}).forEach(d => {
+    Object.keys({ ...(dailyStatsMap || {}), ...(logs || {}) }).forEach(d => {
       if (d && d.length >= 7) {
         months.add(d.substring(0, 7));
       }
     });
     return Array.from(months).sort().reverse();
-  }, [logs]);
+  }, [logs, dailyStatsMap]);
 
   // Filtered session list for sidebar
   const filteredSessions = useMemo(() => {
-    const allDates = Object.keys(logs || {}).sort().reverse();
+    const allDates = Object.keys({ ...(dailyStatsMap || {}), ...(logs || {}) }).sort().reverse();
     return allDates.filter(date => {
       if (sidebarMonthFilter !== 'ALL' && !date.startsWith(sidebarMonthFilter)) {
         return false;
@@ -660,7 +660,7 @@ export function ImportLogsView({
               })
             ) : (
               <div style={{ color: 'var(--text-muted)', fontStyle: 'italic', padding: '2rem 0', textAlign: 'center', fontSize: '0.85rem' }}>
-                {Object.keys(logs || {}).length === 0 ? 'No saved sessions found.' : 'No sessions matching filter.'}
+                {Object.keys({ ...(dailyStatsMap || {}), ...(logs || {}) }).length === 0 ? 'No saved sessions found.' : 'No sessions matching filter.'}
               </div>
             )}
           </div>

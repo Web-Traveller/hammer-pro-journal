@@ -8,6 +8,7 @@ import {
     getSessionPhaseRanges,
     getTimezoneDisplayTitle
 } from './services/timeService.js';
+import { computeExecutionFees } from './utils/feeEngine.js';
 
 export class Position {
     constructor(symbol, side) {
@@ -596,7 +597,8 @@ export function compileSingleDayAnalytics(executions, feePerRoundTripShare = 0.0
     });
 
     const roundTripShares = Math.min(totalBoughtQty, totalSoldQty);
-    const totalFees = enableFees ? roundTripShares * feePerRoundTripShare : 0;
+    const feeBreakdown = computeExecutionFees(sortedExecs);
+    const totalFees = enableFees ? feeBreakdown.total : 0;
     const netPnl = grossPnl - totalFees;
     const totalOrdersCount = buyOrderCount + sellOrderCount;
 
@@ -724,7 +726,8 @@ export function compileSingleDayAnalytics(executions, feePerRoundTripShare = 0.0
         });
 
         const stockRoundTripShares = Math.min(stock.boughtQty, stock.soldQty);
-        const stockFees = enableFees ? stockRoundTripShares * feePerRoundTripShare : 0;
+        const stockFeeBreakdown = computeExecutionFees(stock.executions);
+        const stockFees = enableFees ? stockFeeBreakdown.total : 0;
         const stockNet = stockGrossPnl - stockFees;
         const stockCentsPerShare = stockRoundTripShares > 0 ? (stockNet / stockRoundTripShares) * 100 : 0;
 
@@ -747,6 +750,7 @@ export function compileSingleDayAnalytics(executions, feePerRoundTripShare = 0.0
             grossPnl: stockGrossPnl,
             netPnl: stockNet,
             fees: stockFees,
+            feeBreakdown: stockFeeBreakdown,
             centsPerShare: stockCentsPerShare,
             totalQty: Math.max(stock.boughtQty, stock.soldQty),
             totalVolume: stock.boughtQty + stock.soldQty,
@@ -889,6 +893,7 @@ export function compileSingleDayAnalytics(executions, feePerRoundTripShare = 0.0
         grossLoss: lossPnlTotal,
         profitFactor: lossPnlTotal > 0 ? winPnlTotal / lossPnlTotal : (winPnlTotal > 0 ? 99.99 : 0),
         fees: totalFees,
+        feeBreakdown,
         netPnl,
         winRate,
         avgHoldTime,

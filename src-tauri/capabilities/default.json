@@ -6,7 +6,8 @@
   "permissions": [
     "core:default",
     "opener:default",
-    "updater:default"
+    "updater:default",
+    "hub:default"
   ]
 }
 

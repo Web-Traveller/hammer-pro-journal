@@ -23,7 +23,8 @@ import {
   AlertTriangle,
   Save,
   Copy,
-  TrendingUp
+  TrendingUp,
+  RefreshCw
 } from 'lucide-react';
 import { formatTimeLabel, isDarkpool } from '../../parser';
 import { formatDisplayDate, getTimezoneDisplayTitle, getSessionPhaseRanges } from '../../services/timeService';
@@ -51,6 +52,7 @@ function getCalendarPopoverGrid(year, month) {
 
 export function SingleSessionView({
   sessionDate,
+  isLoadingSession = false,
   setSessionDate,
   singleSessionAnalytics,
   dailyStatsMap,
@@ -209,14 +211,87 @@ export function SingleSessionView({
     }
   };
 
+  const sortedSessionDates = React.useMemo(() => {
+    return Object.keys(dailyStatsMap || {}).sort();
+  }, [dailyStatsMap]);
+
+  const { prevSessionDate, nextSessionDate } = React.useMemo(() => {
+    if (sortedSessionDates.length === 0) {
+      return { prevSessionDate: null, nextSessionDate: null };
+    }
+    const idx = sortedSessionDates.indexOf(sessionDate);
+    if (idx !== -1) {
+      return {
+        prevSessionDate: idx > 0 ? sortedSessionDates[idx - 1] : null,
+        nextSessionDate: idx < sortedSessionDates.length - 1 ? sortedSessionDates[idx + 1] : null
+      };
+    }
+    // Current date has no session; find nearest neighbors
+    let prev = null;
+    let next = null;
+    for (const d of sortedSessionDates) {
+      if (d < (sessionDate || '')) prev = d;
+      else if (d > (sessionDate || '') && !next) next = d;
+    }
+    return { prevSessionDate: prev, nextSessionDate: next };
+  }, [sortedSessionDates, sessionDate]);
+
+  const navigateToSession = (targetDate) => {
+    if (!targetDate) return;
+    setSessionDate(targetDate);
+    const parts = targetDate.split('-');
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10) - 1;
+    if (!isNaN(y)) setSessionPopYear(y);
+    if (!isNaN(m) && m >= 0 && m <= 11) setSessionPopMonth(m);
+  };
+
   return (
     <div>
-      {/* Interactive Popover Calendar Date Selector */}
-      <div style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '1rem' }}>
-        <div className="calendar-picker-wrapper" ref={sessionCalendarRef}>
+      {/* Interactive Popover Calendar Date Selector with Prev / Next Session Arrows */}
+      <div style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+        <div className="calendar-picker-wrapper" ref={sessionCalendarRef} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+          <button
+            type="button"
+            className="month-nav-btn"
+            onClick={() => navigateToSession(prevSessionDate)}
+            disabled={!prevSessionDate}
+            title={prevSessionDate ? `Previous Session (${prevSessionDate})` : 'No earlier session'}
+            style={{
+              backgroundColor: '#ffffff',
+              border: '1px solid var(--border-light)',
+              borderRadius: '9999px',
+              width: '36px',
+              height: '36px',
+              opacity: prevSessionDate ? 1 : 0.4,
+              cursor: prevSessionDate ? 'pointer' : 'not-allowed'
+            }}
+          >
+            <ChevronLeft size={18} />
+          </button>
+
           <button className="calendar-trigger-btn" onClick={() => setShowSessionCalendar(!showSessionCalendar)}>
             <CalendarDays size={18} color="var(--hero-green)" />
             <span>Session Date: {sessionDate || 'Select Session'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="month-nav-btn"
+            onClick={() => navigateToSession(nextSessionDate)}
+            disabled={!nextSessionDate}
+            title={nextSessionDate ? `Next Session (${nextSessionDate})` : 'No later session'}
+            style={{
+              backgroundColor: '#ffffff',
+              border: '1px solid var(--border-light)',
+              borderRadius: '9999px',
+              width: '36px',
+              height: '36px',
+              opacity: nextSessionDate ? 1 : 0.4,
+              cursor: nextSessionDate ? 'pointer' : 'not-allowed'
+            }}
+          >
+            <ChevronRight size={18} />
           </button>
 
           {showSessionCalendar && (
@@ -1018,6 +1093,13 @@ export function SingleSessionView({
               </div>
             </div>
           )}
+        </div>
+      ) : isLoadingSession ? (
+        <div className="card" style={{ textAlign: 'center', padding: '3.5rem 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
+          <RefreshCw size={24} className="spin-animation" color="var(--hero-green)" />
+          <p style={{ color: 'var(--text-muted)', margin: 0, fontWeight: 600 }}>
+            Loading session {sessionDate ? `(${sessionDate})` : ''}...
+          </p>
         </div>
       ) : (
         <div className="card" style={{ textAlign: 'center', padding: '3rem 1rem' }}>
