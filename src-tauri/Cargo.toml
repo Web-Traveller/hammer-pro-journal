@@ -25,5 +25,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-tauri-plugin-hub = { path = "../../tauri-plugin-hub" }
+tauri-plugin-hub = { git = "https://github.com/Web-Traveller/tauri-plugin-hub.git", branch = "main" }
 

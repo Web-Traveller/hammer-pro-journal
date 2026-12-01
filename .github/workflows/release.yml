@@ -22,23 +22,20 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Checkout tauri-plugin-hub
-        uses: actions/checkout@v4
-        with:
-          repository: Web-Traveller/tauri-plugin-hub
-          path: ../tauri-plugin-hub
-
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: 'npm'
 
-      - name: Build tauri-plugin-hub guest-js
+      - name: Clone & Build tauri-plugin-hub guest-js
+        shell: pwsh
         run: |
-          cd ../tauri-plugin-hub/guest-js
+          git clone --depth 1 https://github.com/Web-Traveller/tauri-plugin-hub.git ../tauri-plugin-hub
+          Push-Location ../tauri-plugin-hub/guest-js
           npm ci
           npm run build
+          Pop-Location
 
       - name: Install Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
