@@ -142,7 +142,7 @@ export function extractDaySummary(analysis, fingerprint, dateFormat = 'DD-MM-YY'
 }
 
 /**
- * Applies either PropReports Auto feeBreakdown or Manual flat feePerShare
+ * Applies either Auto feeBreakdown or Manual flat feePerShare
  * to a DaySummary or full parseLogFile result in <0.01ms.
  */
 export function applyFeesToDayStats(day, feePerShare = 0.04, enableFees = false, feeMode = 'auto') {

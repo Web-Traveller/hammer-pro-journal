@@ -1,14 +1,5 @@
 /**
- * PropReports Exact Execution Fee Engine
- *
- * Formulas verified against 368,406 executions & 84,861 trades in PropReports:
- *  - Commission (comm): ROUND(qty * 0.00575, 4) per fill (all sides)
- *  - SEC Fee (sec):     CEIL(qty * price * 0.0000206, $0.01) per sell/short fill (min $0.01)
- *  - TAF Fee (taf):     CEIL(qty * 0.000195, $0.01) per sell/short fill (min $0.01)
- *  - Clearing (clr):    ROUND(qty * 0.001, 4) per fill (all sides)
- *  - CAT Fee (cat):     ROUND(qty * 0.000048, 4) per fill (all sides)
- *  - NSCC Fee (nscc):   $0.009 flat per fill (all sides)
- *  - ECN Fee (ecn):     qty * empirical route rate (44-route schedule from firm data)
+ * Execution & Clearing Fee Engine
  */
 
 export const DEFAULT_COMM_RATE = 0.00575;
@@ -81,7 +72,7 @@ export function getRouteEcnRate(route) {
 }
 
 /**
- * Computes exact per-fill PropReports fees for an array of execution fills.
+ * Computes per-fill execution, route, and clearing fees for an array of execution fills.
  * Each execution expects: { action: 'Bought'|'Sold', execQty, execPrice, route }
  */
 export function computeExecutionFees(executions, commRate = DEFAULT_COMM_RATE) {

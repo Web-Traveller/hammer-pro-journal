@@ -80,7 +80,7 @@ export function useAnalyticsMemos({
   }, [logs, settings?.dateFormat, timezone, topTradesCount]);
 
   // 2. Daily Stats Map: merges live parsed logs + pre-computed cold summaries,
-  //    then applies Auto (PropReports) or Manual (flat) fees in <1ms arithmetic.
+  //    then applies Auto or Manual fees in <1ms arithmetic.
   const feeMode = settings?.feeMode || 'auto';
   const dailyStatsMap = useMemo(() => {
     const map = {};

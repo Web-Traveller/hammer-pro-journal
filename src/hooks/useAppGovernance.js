@@ -17,8 +17,6 @@ function isMobileRuntime() {
 
 /**
  * Manages app updates, version gate, broadcast announcements, and licensing.
- * - Desktop: uses unified `@tauri-plugin/hub` (Neon + HubUpdaterManager with 30-day licensing-gated grace).
- * - Mobile: stays on Supabase (`versionService`, `broadcastService`, `licenseService`).
  */
 export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
   const [checkingUpdate, setCheckingUpdate] = useState(false);

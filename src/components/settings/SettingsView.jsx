@@ -325,7 +325,7 @@ export function SettingsView({
         <div className="settings-title">Brokerage &amp; Platform Cost Engine</div>
         <div className="settings-desc">Calculate true net profits by factoring in per-share brokerage fees and fixed monthly software / market data subscriptions.</div>
 
-        {/* 1. Hybrid Execution & Clearing Fees (Auto PropReports Formula or Manual Flat Rate) */}
+        {/* 1. Execution & Clearing Fees (Auto or Manual) */}
         <div style={{ padding: '1rem', border: '1px solid var(--border-light)', borderRadius: '0.75rem', marginBottom: '1rem', backgroundColor: 'var(--bg-main, #ffffff)' }}>
           <div className="form-group" style={{ marginBottom: settings.enableFees ? '0.85rem' : 0 }}>
             <label className="toggle-switch">
@@ -352,7 +352,7 @@ export function SettingsView({
                   onClick={() => onSaveSettings({ ...settings, feeMode: 'auto' })}
                   style={{ fontSize: '0.78rem', padding: '0.4rem 0.85rem' }}
                 >
-                  Auto (PropReports Formula)
+                  Auto
                 </button>
                 <button
                   type="button"
@@ -360,7 +360,7 @@ export function SettingsView({
                   onClick={() => onSaveSettings({ ...settings, feeMode: 'manual' })}
                   style={{ fontSize: '0.78rem', padding: '0.4rem 0.85rem' }}
                 >
-                  Manual (Flat Rate / Share)
+                  Manual
                 </button>
               </div>
 
