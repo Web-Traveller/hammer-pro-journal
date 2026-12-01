@@ -373,6 +373,7 @@ export default function App() {
               userProfile={state.userProfile}
               onOpenAuthModal={() => state.setShowAuthModal(true)}
               licenseCheck={state.licenseCheck}
+              workstationId={state.workstationId}
             />
           )}
         </ErrorBoundary>

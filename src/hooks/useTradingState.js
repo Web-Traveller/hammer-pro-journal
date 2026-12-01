@@ -567,6 +567,7 @@ export function useTradingState() {
     versionStatus: governance.versionStatus,
     activeBroadcast: governance.activeBroadcast,
     hubBlockStatus: governance.hubBlockStatus,
+    workstationId: governance.workstationId,
     handleDismissBroadcast: governance.handleDismissBroadcast,
     licenseCheck: governance.licenseCheck,
     showLicenseModal: governance.showLicenseModal,

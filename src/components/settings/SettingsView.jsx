@@ -15,7 +15,8 @@ export function SettingsView({
   onImportBackup,
   userProfile,
   onOpenAuthModal,
-  licenseCheck
+  licenseCheck,
+  workstationId = ''
 }) {
   const isPro = licenseCheck?.status === 'active' && licenseCheck?.features?.allow_cloud_sync;
 
@@ -201,6 +202,11 @@ export function SettingsView({
             <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
               {updateStatus || "Automatic background updates active. New releases download silently and apply on app restart."}
             </div>
+            {workstationId && (
+              <div style={{ fontSize: '0.72rem', color: 'var(--text-light)', marginTop: '0.35rem', fontFamily: 'monospace' }}>
+                Device ID: <span style={{ color: 'var(--text-muted)', userSelect: 'all' }}>{workstationId}</span>
+              </div>
+            )}
           </div>
 
           <button

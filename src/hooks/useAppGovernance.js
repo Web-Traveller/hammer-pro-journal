@@ -26,6 +26,7 @@ export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
   const [versionStatus, setVersionStatus] = useState(null);
   const [activeBroadcast, setActiveBroadcast] = useState(null);
   const [hubBlockStatus, setHubBlockStatus] = useState(null);
+  const [workstationId, setWorkstationId] = useState('');
   const [licenseCheck, setLicenseCheck] = useState(null);
   const [showLicenseModal, setShowLicenseModal] = useState(false);
 
@@ -71,6 +72,9 @@ export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
     hubClientRef.current = hub;
 
     const unsubHub = hub.subscribe((snap) => {
+      if (snap.workstation_id) {
+        setWorkstationId(snap.workstation_id);
+      }
       if (snap.allowed === false) {
         setHubBlockStatus({
           isBlocked: true,
@@ -167,6 +171,7 @@ export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
     versionStatus,
     activeBroadcast,
     hubBlockStatus,
+    workstationId,
     handleDismissBroadcast,
     licenseCheck,
     showLicenseModal,
