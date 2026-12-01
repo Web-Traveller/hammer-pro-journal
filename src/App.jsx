@@ -19,6 +19,7 @@ import { DeleteConfirmModal } from './components/modals/DeleteConfirmModal';
 import { AuthProfileModal } from './components/modals/AuthProfileModal';
 import { AccountsModal } from './components/modals/AccountsModal';
 import { ForceUpdateModal } from './components/modals/ForceUpdateModal';
+import { DeviceBlockedModal } from './components/modals/DeviceBlockedModal';
 import { LicenseGateModal } from './components/modals/LicenseGateModal';
 import { MandatoryAuthGateModal } from './components/modals/MandatoryAuthGateModal';
 import { AnnouncementBanner } from './components/common/AnnouncementBanner';
@@ -417,8 +418,11 @@ export default function App() {
           onConfirm={state.handleConfirmDeleteLog}
         />
 
-        {/* 7-DAY HARD EXPIRY & MANDATORY FORCE UPDATE MODAL */}
+        {/* 30-DAY LICENSING-GATED EXPIRY & MANDATORY FORCE UPDATE MODAL */}
         <ForceUpdateModal versionStatus={state.versionStatus} />
+
+        {/* HUB WORKSTATION / APP BLOCKING GATE */}
+        <DeviceBlockedModal blockStatus={state.hubBlockStatus} />
 
         {/* MANDATORY USER ACCOUNT AUTHENTICATION GATE */}
         <MandatoryAuthGateModal

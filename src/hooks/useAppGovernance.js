@@ -25,6 +25,7 @@ export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
   const [updateStatus, setUpdateStatus] = useState('');
   const [versionStatus, setVersionStatus] = useState(null);
   const [activeBroadcast, setActiveBroadcast] = useState(null);
+  const [hubBlockStatus, setHubBlockStatus] = useState(null);
   const [licenseCheck, setLicenseCheck] = useState(null);
   const [showLicenseModal, setShowLicenseModal] = useState(false);
 
@@ -70,6 +71,17 @@ export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
     hubClientRef.current = hub;
 
     const unsubHub = hub.subscribe((snap) => {
+      if (snap.allowed === false) {
+        setHubBlockStatus({
+          isBlocked: true,
+          reason: snap.block_reason || 'Access to this workstation has been restricted by the administrator.',
+          code: snap.block_code || 'DEVICE_BLOCKED',
+          workstationId: snap.workstation_id || ''
+        });
+      } else {
+        setHubBlockStatus(null);
+      }
+
       if (snap.latest_version || snap.min_supported_version) {
         const gate = updater.evaluateVersionGate(snap.latest_version, snap.min_supported_version);
         if (gate.forceUpdate) {
@@ -154,6 +166,7 @@ export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
     updateStatus,
     versionStatus,
     activeBroadcast,
+    hubBlockStatus,
     handleDismissBroadcast,
     licenseCheck,
     showLicenseModal,
