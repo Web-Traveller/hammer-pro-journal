@@ -1,7 +1,7 @@
 {
   "name": "hammer-pro-journal",
   "private": true,
-  "version": "2.3.6",
+  "version": "2.3.7",
   "type": "module",
   "scripts": {
     "start": "vite",

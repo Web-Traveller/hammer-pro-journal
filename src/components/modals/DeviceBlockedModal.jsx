@@ -1,8 +1,53 @@
-import React from 'react';
-import { ShieldOff } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { ShieldOff, RefreshCw, Copy, Check } from 'lucide-react';
 
-export function DeviceBlockedModal({ blockStatus }) {
-  if (!blockStatus || !blockStatus.isBlocked) return null;
+const MAX_RECHECK_ATTEMPTS = 5;
+const RECHECK_COOLDOWN_SECS = 15;
+
+export function DeviceBlockedModal({ blockStatus, isRechecking = false, onRecheck }) {
+  const isBlocked = Boolean(blockStatus && blockStatus.isBlocked);
+  const [attempts, setAttempts] = useState(0);
+  const [cooldownSecs, setCooldownSecs] = useState(0);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!isBlocked || typeof document === 'undefined') return undefined;
+    const prevBodyOverflow = document.body.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+    };
+  }, [isBlocked]);
+
+  useEffect(() => {
+    if (cooldownSecs <= 0) return undefined;
+    const timer = setTimeout(() => setCooldownSecs(s => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldownSecs]);
+
+  if (!isBlocked) return null;
+
+  const limitReached = attempts >= MAX_RECHECK_ATTEMPTS;
+  const canRecheck = !isRechecking && !limitReached && cooldownSecs === 0 && typeof onRecheck === 'function';
+
+  const handleRecheckClick = async () => {
+    if (!canRecheck) return;
+    setAttempts(a => a + 1);
+    setCooldownSecs(RECHECK_COOLDOWN_SECS);
+    await onRecheck();
+  };
+
+  const handleCopyId = () => {
+    if (!blockStatus.workstationId) return;
+    try {
+      navigator.clipboard.writeText(blockStatus.workstationId);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (e) { }
+  };
 
   return (
     <div
@@ -14,6 +59,7 @@ export function DeviceBlockedModal({ blockStatus }) {
         WebkitBackdropFilter: 'blur(8px)',
         zIndex: 100000,
         pointerEvents: 'auto',
+        overscrollBehavior: 'contain',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -67,14 +113,61 @@ export function DeviceBlockedModal({ blockStatus }) {
               backgroundColor: '#f8fafc',
               border: '1px solid #e2e8f0',
               borderRadius: '0.65rem',
-              padding: '0.6rem 0.85rem',
-              fontSize: '0.76rem',
-              color: '#64748b',
-              fontFamily: 'monospace',
-              wordBreak: 'break-all'
+              padding: '0.65rem 0.85rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.5rem'
             }}
           >
-            Device ID: {blockStatus.workstationId}
+            <div style={{ textAlign: 'left', overflow: 'hidden' }}>
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
+                Machine / Device ID (Share with Admin)
+              </div>
+              <div style={{ fontSize: '0.76rem', color: '#0f172a', fontFamily: 'monospace', wordBreak: 'break-all' }}>
+                {blockStatus.workstationId}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyId}
+              className="btn btn-secondary"
+              style={{ fontSize: '0.74rem', padding: '0.35rem 0.65rem', flexShrink: 0 }}
+            >
+              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+        )}
+
+        {onRecheck && (
+          <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '0.4rem', marginTop: '0.25rem' }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={handleRecheckClick}
+              disabled={!canRecheck}
+              style={{
+                width: '100%',
+                justifyContent: 'center',
+                opacity: canRecheck ? 1 : 0.55,
+                cursor: canRecheck ? 'pointer' : 'not-allowed'
+              }}
+            >
+              <RefreshCw size={15} className={isRechecking ? 'spin-animation' : ''} />
+              {isRechecking
+                ? 'Checking access...'
+                : limitReached
+                  ? 'Recheck limit reached'
+                  : cooldownSecs > 0
+                    ? `Recheck in ${cooldownSecs}s`
+                    : `Recheck Access (${MAX_RECHECK_ATTEMPTS - attempts} left)`}
+            </button>
+            <span style={{ fontSize: '0.72rem', color: '#64748b' }}>
+              {limitReached
+                ? 'Please contact your administrator with your Machine ID or restart the app.'
+                : 'Share your Machine ID with your administrator if you need access restored.'}
+            </span>
           </div>
         )}
       </div>

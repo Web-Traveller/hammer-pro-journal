@@ -73,6 +73,7 @@ export function useTradingState() {
     dateFormat: 'DD-MM-YY',
     journalTopTradesCount: 2,
     enableFees: false,
+    feeMode: 'auto',
     feePerShare: 0.04,
     enableMonthlyPlatformFee: false,
     monthlyPlatformFee: 150,
@@ -247,7 +248,7 @@ export function useTradingState() {
 
           if (latestRaw) {
             setLogs({ [defaultSession]: latestRaw });
-            if (!safeSummaries[defaultSession] || safeSummaries[defaultSession].v !== 2) {
+            if (!safeSummaries[defaultSession] || safeSummaries[defaultSession].v !== 3) {
               upsertDaySummary(defaultSession, latestRaw, activeAccountId);
             }
           }
@@ -262,7 +263,7 @@ export function useTradingState() {
             importHandlers.setImportPopYear(firstYear);
           }
 
-          const missingDates = (logDates || []).filter(d => d !== defaultSession && (!safeSummaries[d] || safeSummaries[d].v !== 2));
+          const missingDates = (logDates || []).filter(d => d !== defaultSession && (!safeSummaries[d] || safeSummaries[d].v !== 3));
           if (missingDates.length > 0) {
             (async () => {
               let working = { ...summariesRef.current };
@@ -564,9 +565,13 @@ export function useTradingState() {
     showToast,
     checkingUpdate: governance.checkingUpdate,
     updateStatus: governance.updateStatus,
+    availableUpdateVersion: governance.availableUpdateVersion,
+    isInstallingUpdate: governance.isInstallingUpdate,
+    downloadProgress: governance.downloadProgress,
     versionStatus: governance.versionStatus,
     activeBroadcast: governance.activeBroadcast,
     hubBlockStatus: governance.hubBlockStatus,
+    isRecheckingBlock: governance.isRecheckingBlock,
     workstationId: governance.workstationId,
     handleDismissBroadcast: governance.handleDismissBroadcast,
     licenseCheck: governance.licenseCheck,
@@ -635,6 +640,8 @@ export function useTradingState() {
     handleExportCSV: backupActions.handleExportCSV,
     handlePrintReport: backupActions.handlePrintReport,
     handleManualCheckUpdate: governance.handleManualCheckUpdate,
+    handleInstallUpdate: governance.handleInstallUpdate,
+    handleRecheckHubAccess: governance.handleRecheckHubAccess,
     handleExportBackup: backupActions.handleExportBackup,
     handleImportBackup: backupActions.handleImportBackup
   };

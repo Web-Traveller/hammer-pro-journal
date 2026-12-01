@@ -80,7 +80,8 @@ export function useAnalyticsMemos({
   }, [logs, settings?.dateFormat, timezone, topTradesCount]);
 
   // 2. Daily Stats Map: merges live parsed logs + pre-computed cold summaries,
-  //    then applies feePerShare / enableFees in <1ms arithmetic.
+  //    then applies Auto (PropReports) or Manual (flat) fees in <1ms arithmetic.
+  const feeMode = settings?.feeMode || 'auto';
   const dailyStatsMap = useMemo(() => {
     const map = {};
     const allDates = new Set([
@@ -90,16 +91,16 @@ export function useAnalyticsMemos({
     allDates.forEach(dateStr => {
       const source = rawParsedLogsMap[dateStr] || summaries[dateStr];
       if (!source) return;
-      map[dateStr] = applyFeesToDayStats(source, settings?.feePerShare, settings?.enableFees);
+      map[dateStr] = applyFeesToDayStats(source, settings?.feePerShare, settings?.enableFees, feeMode);
     });
     return map;
-  }, [rawParsedLogsMap, summaries, settings?.feePerShare, settings?.enableFees]);
+  }, [rawParsedLogsMap, summaries, settings?.feePerShare, settings?.enableFees, feeMode]);
 
   // 3. Single Session Analytics (uses full parsed log + O(1) fee application)
   const singleSessionAnalytics = useMemo(() => {
     if (!sessionDate) return null;
     if (rawParsedLogsMap[sessionDate]) {
-      return applyFeesToDayStats(rawParsedLogsMap[sessionDate], settings?.feePerShare, settings?.enableFees);
+      return applyFeesToDayStats(rawParsedLogsMap[sessionDate], settings?.feePerShare, settings?.enableFees, feeMode);
     }
     if (logs && logs[sessionDate]) {
       try {
@@ -111,14 +112,14 @@ export function useAnalyticsMemos({
           timezone,
           topTradesCount
         );
-        return applyFeesToDayStats(rawAnalysis, settings?.feePerShare, settings?.enableFees);
+        return applyFeesToDayStats(rawAnalysis, settings?.feePerShare, settings?.enableFees, feeMode);
       } catch (e) {
         console.error("Error computing single session analytics:", e);
         return null;
       }
     }
     return null;
-  }, [sessionDate, logs, rawParsedLogsMap, settings?.feePerShare, settings?.enableFees, settings?.dateFormat, timezone, topTradesCount]);
+  }, [sessionDate, logs, rawParsedLogsMap, settings?.feePerShare, settings?.enableFees, feeMode, settings?.dateFormat, timezone, topTradesCount]);
 
   // 3. Available Months
   const availableMonths = useMemo(() => {

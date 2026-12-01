@@ -367,7 +367,11 @@ export default function App() {
               onTimezoneChange={state.handleTimezoneChange}
               updateStatus={state.updateStatus}
               checkingUpdate={state.checkingUpdate}
+              availableUpdateVersion={state.availableUpdateVersion}
+              isInstallingUpdate={state.isInstallingUpdate}
+              downloadProgress={state.downloadProgress}
               onManualCheckUpdate={state.handleManualCheckUpdate}
+              onInstallUpdate={state.handleInstallUpdate}
               onExportBackup={state.handleExportBackup}
               onImportBackup={state.handleImportBackup}
               userProfile={state.userProfile}
@@ -423,7 +427,11 @@ export default function App() {
         <ForceUpdateModal versionStatus={state.versionStatus} />
 
         {/* HUB WORKSTATION / APP BLOCKING GATE */}
-        <DeviceBlockedModal blockStatus={state.hubBlockStatus} />
+        <DeviceBlockedModal
+          blockStatus={state.hubBlockStatus}
+          isRechecking={state.isRecheckingBlock}
+          onRecheck={state.handleRecheckHubAccess}
+        />
 
         {/* MANDATORY USER ACCOUNT AUTHENTICATION GATE */}
         <MandatoryAuthGateModal

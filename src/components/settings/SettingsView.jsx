@@ -10,7 +10,11 @@ export function SettingsView({
   onTimezoneChange,
   updateStatus,
   checkingUpdate,
+  availableUpdateVersion,
+  isInstallingUpdate,
+  downloadProgress,
   onManualCheckUpdate,
+  onInstallUpdate,
   onExportBackup,
   onImportBackup,
   userProfile,
@@ -22,10 +26,15 @@ export function SettingsView({
 
   // Local draft string state for fee inputs so typing decimals (e.g. "0.04")
   // or clearing the field is instant and never fights parseFloat() mid-keystroke.
+  const [feePerShareDraft, setFeePerShareDraft] = useState(String(settings.feePerShare ?? 0.04));
   const [monthlyFeeDraft, setMonthlyFeeDraft] = useState(
     String(settings.monthlyPlatformFee !== undefined ? settings.monthlyPlatformFee : 120)
   );
   const [monthFeeDrafts, setMonthFeeDrafts] = useState({});
+
+  useEffect(() => {
+    setFeePerShareDraft(String(settings.feePerShare ?? 0.04));
+  }, [settings.feePerShare]);
 
   useEffect(() => {
     setMonthlyFeeDraft(String(settings.monthlyPlatformFee !== undefined ? settings.monthlyPlatformFee : 120));
@@ -34,6 +43,20 @@ export function SettingsView({
   useEffect(() => {
     setMonthFeeDrafts({});
   }, [settings.platformFeeMonths]);
+
+  const parsedFeeDraft = parseFloat(feePerShareDraft);
+  const isFeeDirty = feePerShareDraft.trim() === ''
+    ? (settings.feePerShare ?? 0.04) !== 0
+    : (!isNaN(parsedFeeDraft) && parsedFeeDraft !== Number(settings.feePerShare ?? 0.04));
+
+  const handleSaveFeePerShare = () => {
+    const val = parseFloat(feePerShareDraft);
+    const cleanVal = isNaN(val) || val < 0 ? 0 : val;
+    setFeePerShareDraft(String(cleanVal));
+    onSaveSettings({ ...settings, feeMode: 'manual', feePerShare: cleanVal });
+  };
+
+  const feeMode = settings.feeMode || 'auto';
 
   const currentDefaultMonthlyFee = settings.monthlyPlatformFee !== undefined ? settings.monthlyPlatformFee : 120;
   const parsedMonthlyDraft = parseFloat(monthlyFeeDraft);
@@ -183,7 +206,7 @@ export function SettingsView({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem', backgroundColor: '#f9fafb', border: '1px solid var(--border-light)', borderRadius: '0.75rem', padding: '1rem 1.25rem', marginBottom: '1.25rem' }}>
           <div>
             <div style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: '0.95rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span>{APP_FULL_NAME}</span>
+              <span>{APP_NAME}</span>
               <span style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -200,7 +223,7 @@ export function SettingsView({
               </span>
             </div>
             <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
-              {updateStatus || "Automatic background updates active. New releases download silently and apply on app restart."}
+              {updateStatus || "Automatic background updates active."}
             </div>
             {workstationId && (
               <div style={{ fontSize: '0.72rem', color: 'var(--text-light)', marginTop: '0.35rem', fontFamily: 'monospace' }}>
@@ -209,15 +232,30 @@ export function SettingsView({
             )}
           </div>
 
-          <button
-            className="btn btn-secondary"
-            onClick={onManualCheckUpdate}
-            disabled={checkingUpdate}
-            style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}
-          >
-            <RefreshCw size={14} className={checkingUpdate ? 'spin-animation' : ''} />
-            {checkingUpdate ? "Checking..." : "Check for Updates Now"}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {availableUpdateVersion && (
+              <button
+                className="btn"
+                onClick={onInstallUpdate}
+                disabled={isInstallingUpdate}
+                style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}
+              >
+                <Download size={14} />
+                {isInstallingUpdate
+                  ? (downloadProgress > 0 ? `Installing ${downloadProgress}%` : 'Installing...')
+                  : `Install v${availableUpdateVersion}`}
+              </button>
+            )}
+            <button
+              className="btn btn-secondary"
+              onClick={onManualCheckUpdate}
+              disabled={checkingUpdate || isInstallingUpdate}
+              style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}
+            >
+              <RefreshCw size={14} className={checkingUpdate ? 'spin-animation' : ''} />
+              {checkingUpdate ? "Checking..." : "Check for Updates Now"}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -287,9 +325,9 @@ export function SettingsView({
         <div className="settings-title">Brokerage &amp; Platform Cost Engine</div>
         <div className="settings-desc">Calculate true net profits by factoring in per-share brokerage fees and fixed monthly software / market data subscriptions.</div>
 
-        {/* 1. Automatic Broker, ECN & Clearing Fees */}
+        {/* 1. Hybrid Execution & Clearing Fees (Auto PropReports Formula or Manual Flat Rate) */}
         <div style={{ padding: '1rem', border: '1px solid var(--border-light)', borderRadius: '0.75rem', marginBottom: '1rem', backgroundColor: 'var(--bg-main, #ffffff)' }}>
-          <div className="form-group" style={{ marginBottom: settings.enableFees ? '0.6rem' : 0 }}>
+          <div className="form-group" style={{ marginBottom: settings.enableFees ? '0.85rem' : 0 }}>
             <label className="toggle-switch">
               <input
                 type="checkbox"
@@ -306,9 +344,64 @@ export function SettingsView({
           </div>
 
           {settings.enableFees && (
-            <div style={{ paddingLeft: '2.75rem', fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              Automatically calculated from your fills, shares, execution prices, and routes:
-              <strong style={{ color: 'var(--text-main)' }}> Commission ($0.00575/sh) + Route ECN + SEC + TAF + Clearing + CAT + NSCC ($0.009/fill)</strong>.
+            <div style={{ paddingLeft: '2.75rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={feeMode === 'auto' ? 'btn' : 'btn btn-secondary'}
+                  onClick={() => onSaveSettings({ ...settings, feeMode: 'auto' })}
+                  style={{ fontSize: '0.78rem', padding: '0.4rem 0.85rem' }}
+                >
+                  Auto (PropReports Formula)
+                </button>
+                <button
+                  type="button"
+                  className={feeMode === 'manual' ? 'btn' : 'btn btn-secondary'}
+                  onClick={() => onSaveSettings({ ...settings, feeMode: 'manual' })}
+                  style={{ fontSize: '0.78rem', padding: '0.4rem 0.85rem' }}
+                >
+                  Manual (Flat Rate / Share)
+                </button>
+              </div>
+
+              {feeMode === 'auto' ? (
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                  Automatically deducts estimated trading and clearing fees from your sessions.
+                </div>
+              ) : (
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label" style={{ fontSize: '0.82rem', fontWeight: 600 }}>Fee Rate Per Round-Trip Share ($)</label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                    <input
+                      type="number"
+                      step="0.001"
+                      min="0"
+                      className="form-input"
+                      value={feePerShareDraft}
+                      onChange={(e) => setFeePerShareDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleSaveFeePerShare();
+                      }}
+                      style={{ maxWidth: '180px' }}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={handleSaveFeePerShare}
+                      style={{
+                        fontSize: '0.8rem',
+                        padding: '0.45rem 0.9rem',
+                        opacity: isFeeDirty ? 1 : 0.75
+                      }}
+                    >
+                      <Save size={14} /> {isFeeDirty ? 'Save Rate' : 'Saved'}
+                    </button>
+                  </div>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', marginTop: '0.35rem' }}>
+                    Flat rate per round-trip share (e.g. $0.04 × 1,000 RT shares = $40.00 fee).
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </div>

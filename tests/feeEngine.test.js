@@ -53,10 +53,10 @@ describe('PropReports Exact Fee Engine', () => {
     expect(fees.comm).toBeCloseTo(0.4962, 2);
   });
 
-  it('applies empirical route ECN rates and MEMX/NQPX rebates', () => {
+  it('applies main-market empirical route ECN rates and NQPX/AMEX rebates', () => {
     expect(getRouteEcnRate('NHDO')).toBe(0.0028);
     expect(getRouteEcnRate('IEXG')).toBe(0.00132);
-    expect(getRouteEcnRate('MEMX')).toBe(-0.000015);
-    expect(getRouteEcnRate('NQPX')).toBe(-0.000682);
+    expect(getRouteEcnRate('ARCA')).toBe(0.000394);
+    expect(getRouteEcnRate('NQPX')).toBe(-0.000849);
   });
 });

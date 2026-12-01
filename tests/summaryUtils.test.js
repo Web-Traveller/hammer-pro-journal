@@ -18,7 +18,7 @@ describe('summaryUtils', () => {
     const summary = extractDaySummary(rawAnalysis, fp, 'YYYY-MM-DD', 'US_EASTERN');
 
     expect(summary).toBeTruthy();
-    expect(summary.v).toBe(2);
+    expect(summary.v).toBe(3);
     expect(summary.fingerprint).toBe(fp);
     expect(summary.grossPnl).toBeCloseTo(100, 2);
     expect(summary.roundTripShares).toBe(100);
@@ -36,11 +36,17 @@ describe('summaryUtils', () => {
     expect(noFeeStats.pnl).toBeCloseTo(100, 2);
     expect(noFeeStats.netPnl).toBeCloseTo(100, 2);
 
-    // Fees enabled -> uses exact PropReports feeBreakdown (comm + ecn + sec + taf + clr + cat + nscc)
-    const feeStats = applyFeesToDayStats(summary, 0.04, true);
+    // Fees enabled (Auto mode) -> uses exact PropReports feeBreakdown (comm + ecn + sec + taf + clr + cat + nscc)
+    const feeStats = applyFeesToDayStats(summary, 0.04, true, 'auto');
     expect(feeStats.fees).toBeCloseTo(summary.feeBreakdown.total, 2);
     expect(feeStats.netPnl).toBeCloseTo(100 - summary.feeBreakdown.total, 2);
     expect(feeStats.pnl).toBeCloseTo(100 - summary.feeBreakdown.total, 2);
     expect(feeStats.stockBreakdown[0].netPnl).toBeCloseTo(100 - summary.feeBreakdown.total, 2);
+
+    // Fees enabled (Manual mode) -> uses flat feePerShare * roundTripShares ($0.04 * 100 = $4.00)
+    const manualStats = applyFeesToDayStats(summary, 0.04, true, 'manual');
+    expect(manualStats.fees).toBeCloseTo(4, 2);
+    expect(manualStats.netPnl).toBeCloseTo(96, 2);
+    expect(manualStats.stockBreakdown[0].netPnl).toBeCloseTo(96, 2);
   });
 });

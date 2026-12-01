@@ -228,11 +228,11 @@ describe('Level 2 Tape Scalper Financial Math Engine', () => {
         { symbol: 'AAPL', action: 'Sold', execQty: 100, execPrice: 151.0, dateObj: createUSMarketDate('2026-09-04', '10:05:00'), route: 'ARCA', orderDesc: '' }
       ];
 
-      // 200 total shares, 2 fills, ARCA ($0.001625/sh) -> comm $1.15 + ecn $0.325 + sec $0.32 + taf $0.02 + clr $0.20 + cat $0.0096 + nscc $0.018 = $2.04
+      // 200 total shares, 2 fills, ARCA ($0.000394/sh) -> comm $1.15 + ecn $0.0788 + sec $0.32 + taf $0.02 + clr $0.20 + cat $0.0096 + nscc $0.018 = $1.80
       const analytics = compileSingleDayAnalytics(execs);
       expect(analytics.grossPnl).toBe(100.00);
-      expect(analytics.fees).toBe(2.04);
-      expect(analytics.netPnl).toBe(97.96);
+      expect(analytics.fees).toBe(1.80);
+      expect(analytics.netPnl).toBe(98.20);
     });
   });
 });

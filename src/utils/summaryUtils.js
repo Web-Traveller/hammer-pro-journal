@@ -109,7 +109,7 @@ export function extractDaySummary(analysis, fingerprint, dateFormat = 'DD-MM-YY'
   const grossPnl = analysis.grossPnl !== undefined ? analysis.grossPnl : (analysis.pnl || 0);
 
   return {
-    v: 2,
+    v: 3,
     fingerprint: fingerprint || '0_0',
     dateFormat,
     timezone,
@@ -142,13 +142,15 @@ export function extractDaySummary(analysis, fingerprint, dateFormat = 'DD-MM-YY'
 }
 
 /**
- * Applies feePerShare / enableFees to a DaySummary or full parseLogFile result in <0.01ms.
+ * Applies either PropReports Auto feeBreakdown or Manual flat feePerShare
+ * to a DaySummary or full parseLogFile result in <0.01ms.
  */
-export function applyFeesToDayStats(day, feePerShare = 0.04, enableFees = false) {
+export function applyFeesToDayStats(day, feePerShare = 0.04, enableFees = false, feeMode = 'auto') {
   if (!day) return null;
   const rate = Number(feePerShare) || 0;
   const rtShares = day.roundTripShares || 0;
-  const hasExactBreakdown = day.feeBreakdown && typeof day.feeBreakdown.total === 'number';
+  const useAuto = feeMode !== 'manual';
+  const hasExactBreakdown = useAuto && day.feeBreakdown && typeof day.feeBreakdown.total === 'number';
   const fees = enableFees
     ? (hasExactBreakdown ? day.feeBreakdown.total : rtShares * rate)
     : 0;
@@ -157,7 +159,7 @@ export function applyFeesToDayStats(day, feePerShare = 0.04, enableFees = false)
 
   const stockBreakdown = (day.stockBreakdown || []).map(s => {
     const sGross = s.grossPnl !== undefined ? s.grossPnl : (s.pnl || 0);
-    const sHasExact = s.feeBreakdown && typeof s.feeBreakdown.total === 'number';
+    const sHasExact = useAuto && s.feeBreakdown && typeof s.feeBreakdown.total === 'number';
     const sFees = enableFees
       ? (sHasExact ? s.feeBreakdown.total : (s.roundTripShares || 0) * rate)
       : 0;

@@ -23,9 +23,13 @@ function isMobileRuntime() {
 export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState('');
+  const [availableUpdateVersion, setAvailableUpdateVersion] = useState(null);
+  const [isInstallingUpdate, setIsInstallingUpdate] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
   const [versionStatus, setVersionStatus] = useState(null);
   const [activeBroadcast, setActiveBroadcast] = useState(null);
   const [hubBlockStatus, setHubBlockStatus] = useState(null);
+  const [isRecheckingBlock, setIsRecheckingBlock] = useState(false);
   const [workstationId, setWorkstationId] = useState('');
   const [licenseCheck, setLicenseCheck] = useState(null);
   const [showLicenseModal, setShowLicenseModal] = useState(false);
@@ -59,6 +63,9 @@ export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
     const unsubUpdater = updater.subscribe((st) => {
       if (st.statusMessage) setUpdateStatus(st.statusMessage);
       setCheckingUpdate(st.isChecking);
+      setAvailableUpdateVersion(st.availableVersion || null);
+      setIsInstallingUpdate(st.isDownloading || st.status === 'installing');
+      setDownloadProgress(st.downloadProgress || 0);
     });
     updater.startBackground();
 
@@ -144,39 +151,71 @@ export function useAppGovernance({ activeAccountId, userProfile, showToast }) {
       return;
     }
     setCheckingUpdate(true);
-    setUpdateStatus("Connecting to release server...");
+    setUpdateStatus("Checking for updates...");
     try {
       const hasUpdate = await updaterRef.current.checkForUpdates(true);
       if (hasUpdate) {
-        await updaterRef.current.installUpdate();
         const st = updaterRef.current.getState();
-        if (st.status === 'ready_to_install' || st.status === 'installing') {
-          showToast(`Update v${st.availableVersion} ready! Restart app to apply.`, "success");
-        }
+        showToast(`New version v${st.availableVersion} available.`, "info");
       } else {
-        showToast("You are on the latest version!", "info");
+        setUpdateStatus("You are on the latest version.");
+        showToast("You are on the latest version.", "info");
       }
     } catch (e) {
       console.error('[UPDATER] Manual update check error:', e);
-      setUpdateStatus("Update check completed. Running latest build.");
-      showToast("Running latest version.", "info");
+      setUpdateStatus("You are on the latest version.");
+      showToast("You are on the latest version.", "info");
     } finally {
       setCheckingUpdate(false);
     }
   }, [isMobile, showToast]);
 
+  const handleInstallUpdate = useCallback(async () => {
+    if (isMobile || !updaterRef.current) return;
+    try {
+      await updaterRef.current.installUpdate();
+    } catch (e) {
+      console.error('[UPDATER] Install update error:', e);
+      showToast("Failed to install update.", "error");
+    }
+  }, [isMobile, showToast]);
+
+  const handleRecheckHubAccess = useCallback(async () => {
+    if (!hubClientRef.current) return;
+    setIsRecheckingBlock(true);
+    try {
+      const snap = await hubClientRef.current.sendHeartbeat();
+      if (snap && snap.allowed !== false) {
+        setHubBlockStatus(null);
+        showToast("Access restored!", "success");
+      } else {
+        showToast("Device is still restricted.", "info");
+      }
+    } catch (e) {
+      showToast("Unable to reach server. Try again shortly.", "error");
+    } finally {
+      setIsRecheckingBlock(false);
+    }
+  }, [showToast]);
+
   return {
     checkingUpdate,
     updateStatus,
+    availableUpdateVersion,
+    isInstallingUpdate,
+    downloadProgress,
     versionStatus,
     activeBroadcast,
     hubBlockStatus,
+    isRecheckingBlock,
     workstationId,
     handleDismissBroadcast,
     licenseCheck,
     showLicenseModal,
     setShowLicenseModal,
     handleRecheckLicense,
-    handleManualCheckUpdate
+    handleManualCheckUpdate,
+    handleInstallUpdate,
+    handleRecheckHubAccess
   };
 }
