@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { parseLogFile, isDarkpool } from '../parser';
 import { getLogContentFingerprint, applyFeesToDayStats } from '../utils/summaryUtils';
+import { computeFeeAnalytics } from '../utils/feeAnalyticsUtils';
 
 /**
  * Module-level platform fee calculation utility
@@ -98,11 +99,10 @@ export function useAnalyticsMemos({
 
   // 3. Single Session Analytics (uses full parsed log + O(1) fee application)
   const singleSessionAnalytics = useMemo(() => {
-    if (!sessionDate) return null;
+    let base = null;
     if (rawParsedLogsMap[sessionDate]) {
-      return applyFeesToDayStats(rawParsedLogsMap[sessionDate], settings?.feePerShare, settings?.enableFees, feeMode);
-    }
-    if (logs && logs[sessionDate]) {
+      base = applyFeesToDayStats(rawParsedLogsMap[sessionDate], settings?.feePerShare, settings?.enableFees, feeMode);
+    } else if (logs && logs[sessionDate]) {
       try {
         const rawAnalysis = parseLogFile(
           logs[sessionDate],
@@ -112,13 +112,17 @@ export function useAnalyticsMemos({
           timezone,
           topTradesCount
         );
-        return applyFeesToDayStats(rawAnalysis, settings?.feePerShare, settings?.enableFees, feeMode);
+        base = applyFeesToDayStats(rawAnalysis, settings?.feePerShare, settings?.enableFees, feeMode);
       } catch (e) {
         console.error("Error computing single session analytics:", e);
         return null;
       }
     }
-    return null;
+    if (!base) return null;
+    return {
+      ...base,
+      feeAnalytics: computeFeeAnalytics([base], settings, 'session')
+    };
   }, [sessionDate, logs, rawParsedLogsMap, settings?.feePerShare, settings?.enableFees, feeMode, settings?.dateFormat, timezone, topTradesCount]);
 
   // 3. Available Months
@@ -171,11 +175,13 @@ export function useAnalyticsMemos({
     const billedMonthsMap = new Map();
     const monthsFirstSeen = new Set();
     const equityCurve = [];
+    const filteredDays = [];
     let runningCumulative = 0;
 
     validDates.forEach(dateStr => {
       const day = dailyStatsMap[dateStr];
       if (!day) return;
+      filteredDays.push(day);
       const monthKey = dateStr && dateStr.length >= 7 ? dateStr.substring(0, 7) : null;
       if (monthKey) {
         activeMonthsSet.add(monthKey);
@@ -185,9 +191,11 @@ export function useAnalyticsMemos({
         }
       }
 
+      const dayGross = (day.grossPnl !== undefined ? day.grossPnl : day.pnl) || 0;
+      const dayFees = settings?.enableFees ? (day.fees || 0) : 0;
       const pnlVal = settings?.enableFees ? (day.netPnl ?? day.pnl) : (day.grossPnl ?? day.pnl);
       totalPnl += pnlVal || 0;
-      grossPnl += (day.grossPnl !== undefined ? day.grossPnl : day.pnl) || 0;
+      grossPnl += dayGross;
       totalFees += day.fees || 0;
       totalTrades += day.totalOrders || 0;
       winningTrades += day.winningTrades || 0;
@@ -233,6 +241,9 @@ export function useAnalyticsMemos({
       equityCurve.push({
         date: dateStr,
         dayPnl: pnlVal,
+        grossPnl: dayGross,
+        fees: dayFees,
+        tradesCount: day.totalOrders || 0,
         cumulativePnl: runningCumulative
       });
     });
@@ -250,6 +261,8 @@ export function useAnalyticsMemos({
     let maxWinStreak = 0;
     let greenDaysCount = 0;
     let redDaysCount = 0;
+    let greenDaysSum = 0;
+    let redDaysAbsSum = 0;
 
     validDates.forEach(dateStr => {
       const day = dailyStatsMap[dateStr];
@@ -258,13 +271,19 @@ export function useAnalyticsMemos({
 
       if (pnlVal > 0) {
         greenDaysCount++;
+        greenDaysSum += pnlVal;
         currentWinStreak++;
         if (currentWinStreak > maxWinStreak) maxWinStreak = currentWinStreak;
       } else if (pnlVal < 0) {
         redDaysCount++;
+        redDaysAbsSum += Math.abs(pnlVal);
         currentWinStreak = 0;
       }
     });
+
+    const avgGreenDay = greenDaysCount > 0 ? greenDaysSum / greenDaysCount : 0;
+    const avgRedDay = redDaysCount > 0 ? redDaysAbsSum / redDaysCount : 0;
+    const feeAnalytics = computeFeeAnalytics(filteredDays, settings, 'dashboard');
 
     equityCurve.forEach(pt => {
       if (pt.cumulativePnl > runningPeak) {
@@ -320,14 +339,18 @@ export function useAnalyticsMemos({
       maxDrawdown,
       greenDaysCount,
       redDaysCount,
+      avgGreenDay,
+      avgRedDay,
       currentWinStreak,
       maxWinStreak,
-      equityCurve
+      equityCurve,
+      feeAnalytics
     };
   }, [
     dailyStatsMap,
     dashboardMonthFilter,
     settings?.enableFees,
+    settings?.feeMode,
     settings?.enableMonthlyPlatformFee,
     settings?.monthlyPlatformFee,
     settings?.platformFeeMonths,

@@ -4,12 +4,15 @@ import { MobileHeader } from './components/MobileHeader';
 import { MobileDashboardView } from './components/MobileDashboardView';
 import { MobilePulseView } from './components/MobilePulseView';
 import { MobileHeatmapView } from './components/MobileHeatmapView';
+import { MobileAnalyticsView } from './components/MobileAnalyticsView';
 import { MobileSettingsSheet } from './components/MobileSettingsSheet';
+import { ShareCardModal } from '../components/modals/ShareCardModal';
 import { AnnouncementBanner } from '../components/common/AnnouncementBanner';
 import {
   LayoutDashboard,
   BookOpen,
   Calendar,
+  Layers,
   Settings
 } from 'lucide-react';
 import { executeTwoTierSync } from '../services/authService';
@@ -18,7 +21,18 @@ export function MobileApp({
   sessionDate,
   setSessionDate,
   singleSessionAnalytics,
+  isLoadingSession = false,
   dailyStatsMap = {},
+  dashboardMonthFilter = 'ALL',
+  setDashboardMonthFilter,
+  availableMonths = [],
+  handlePrevMonth,
+  handleNextMonth,
+  filteredDashboardAnalytics,
+  globalECNAnalytics = {},
+  sessionScreenshots = [],
+  onOpenLightbox,
+  archivedJournalNote = '',
   timezone,
   onTimezoneChange,
   userProfile,
@@ -32,10 +46,15 @@ export function MobileApp({
   activeAccountId = 'default',
   activeAccount = null,
   onSwitchAccount,
-  onOpenAccountsModal
+  onOpenAccountsModal,
+  licenseCheck,
+  onOpenLicenseModal,
+  workstationId = '',
+  onToast
 }) {
-  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'session' | 'heatmap'
+  const [activeTab, setActiveTab] = useState('dashboard'); // 'dashboard' | 'session' | 'heatmap' | 'ecn'
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
 
   const availableDates = Object.keys(dailyStatsMap || {}).sort().reverse();
   const activeSessionDate = sessionDate && dailyStatsMap[sessionDate]
@@ -45,12 +64,20 @@ export function MobileApp({
   const activeAnalytics = singleSessionAnalytics || dailyStatsMap[activeSessionDate] || null;
 
   const handleSyncNow = async () => {
-    await executeTwoTierSync(dailyStatsMap, { force: true }, activeAccountId);
+    try {
+      const res = await executeTwoTierSync(dailyStatsMap, { force: true }, activeAccountId);
+      if (res && res.success) {
+        onToast?.('Cloud sync complete', 'success');
+      } else {
+        onToast?.(res?.error || 'Sync paused or no changes', 'info');
+      }
+    } catch (err) {
+      onToast?.(err?.message || 'Cloud sync failed', 'error');
+    }
   };
 
   return (
     <div className="mobile-shell">
-      {/* MOBILE TOP BAR */}
       <MobileHeader
         timezone={timezone}
         onTimezoneChange={onTimezoneChange}
@@ -62,34 +89,43 @@ export function MobileApp({
         onOpenAccountsModal={onOpenAccountsModal}
       />
 
-      {/* Global Admin Broadcast Banner */}
       <AnnouncementBanner
         broadcast={activeBroadcast}
         onDismiss={onDismissBroadcast}
       />
 
-      {/* 1. OVERALL DASHBOARD VIEW */}
       {activeTab === 'dashboard' && (
         <MobileDashboardView
           dailyStatsMap={dailyStatsMap}
+          dashboardMonthFilter={dashboardMonthFilter}
+          setDashboardMonthFilter={setDashboardMonthFilter}
+          availableMonths={availableMonths}
+          handlePrevMonth={handlePrevMonth}
+          handleNextMonth={handleNextMonth}
+          filteredDashboardAnalytics={filteredDashboardAnalytics}
+          settings={settings}
           onSelectDate={(d) => setSessionDate(d)}
           onNavigateToSession={() => setActiveTab('session')}
           onNavigateToCalendar={() => setActiveTab('heatmap')}
         />
       )}
 
-      {/* 2. SINGLE SESSION VIEW */}
       {activeTab === 'session' && (
         <MobilePulseView
           sessionDate={activeSessionDate}
           setSessionDate={setSessionDate}
           availableDates={availableDates}
+          dailyStatsMap={dailyStatsMap}
           analytics={activeAnalytics}
+          isLoadingSession={isLoadingSession}
           timezone={timezone}
+          sessionScreenshots={sessionScreenshots}
+          onOpenLightbox={onOpenLightbox}
+          archivedJournalNote={archivedJournalNote}
+          onOpenShareModal={() => setShowShareModal(true)}
         />
       )}
 
-      {/* 3. MONTHLY CALENDAR VIEW */}
       {activeTab === 'heatmap' && (
         <MobileHeatmapView
           dailyStatsMap={dailyStatsMap}
@@ -99,15 +135,19 @@ export function MobileApp({
         />
       )}
 
-      {/* MOBILE BOTTOM DOCK (Dashboard, Session, Calendar, Settings) */}
+      {activeTab === 'ecn' && (
+        <MobileAnalyticsView globalECNAnalytics={globalECNAnalytics} />
+      )}
+
+      {/* CLEAN 4-TAB READ-ONLY DOCK */}
       <nav className="mobile-dock">
         <button
           className={`mobile-dock-tab ${activeTab === 'dashboard' ? 'active' : ''}`}
           onClick={() => setActiveTab('dashboard')}
           type="button"
         >
-          <LayoutDashboard size={20} className="mobile-dock-icon" />
-          <span className="mobile-dock-label">Dashboard</span>
+          <LayoutDashboard size={19} className="mobile-dock-icon" />
+          <span className="mobile-dock-label">Overview</span>
         </button>
 
         <button
@@ -115,7 +155,7 @@ export function MobileApp({
           onClick={() => setActiveTab('session')}
           type="button"
         >
-          <BookOpen size={20} className="mobile-dock-icon" />
+          <BookOpen size={19} className="mobile-dock-icon" />
           <span className="mobile-dock-label">Session</span>
         </button>
 
@@ -124,8 +164,17 @@ export function MobileApp({
           onClick={() => setActiveTab('heatmap')}
           type="button"
         >
-          <Calendar size={20} className="mobile-dock-icon" />
+          <Calendar size={19} className="mobile-dock-icon" />
           <span className="mobile-dock-label">Calendar</span>
+        </button>
+
+        <button
+          className={`mobile-dock-tab ${activeTab === 'ecn' ? 'active' : ''}`}
+          onClick={() => setActiveTab('ecn')}
+          type="button"
+        >
+          <Layers size={19} className="mobile-dock-icon" />
+          <span className="mobile-dock-label">ECN</span>
         </button>
 
         <button
@@ -133,12 +182,11 @@ export function MobileApp({
           onClick={() => setShowSettingsSheet(true)}
           type="button"
         >
-          <Settings size={20} className="mobile-dock-icon" />
+          <Settings size={19} className="mobile-dock-icon" />
           <span className="mobile-dock-label">Settings</span>
         </button>
       </nav>
 
-      {/* BOTTOM SETTINGS SHEET */}
       <MobileSettingsSheet
         isOpen={showSettingsSheet}
         onClose={() => setShowSettingsSheet(false)}
@@ -154,6 +202,19 @@ export function MobileApp({
         activeAccountId={activeAccountId}
         onSwitchAccount={onSwitchAccount}
         onOpenAccountsModal={onOpenAccountsModal}
+        licenseCheck={licenseCheck}
+        onOpenLicenseModal={onOpenLicenseModal}
+        workstationId={workstationId}
+      />
+
+      <ShareCardModal
+        isOpen={showShareModal}
+        sessionStats={activeAnalytics}
+        analytics={activeAnalytics}
+        sessionDate={activeSessionDate}
+        timezone={timezone}
+        onClose={() => setShowShareModal(false)}
+        onToast={onToast}
       />
     </div>
   );

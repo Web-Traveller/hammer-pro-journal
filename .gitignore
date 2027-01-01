@@ -1,11 +1,19 @@
 # Dependencies & Output
 node_modules
 dist
+dist-admin
 dist-ssr
 src-tauri/target
 *.exe
 *.msi
 *.local
+
+# Separate Admin App & Local Tooling (keep client repo clean)
+admin/
+vite.admin.config.js
+src-tauri/tauri.admin.conf.json
+src-tauri/icons-admin/
+.taste-skill/
 
 # Logs
 logs

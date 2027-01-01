@@ -7,11 +7,7 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(async () => ({
   plugins: [react()],
 
-  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-  //
-  // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available
   server: {
     port: 1420,
     strictPort: true,
@@ -24,8 +20,21 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('@aws-sdk') || id.includes('@smithy')) return 'vendor-aws';
+          if (id.includes('@supabase')) return 'vendor-supabase';
+          if (id.includes('chart.js') || id.includes('react-chartjs-2')) return 'vendor-charts';
+          if (id.includes('tesseract.js')) return 'vendor-ocr';
+          if (id.includes('lucide-react')) return 'vendor-icons';
+        }
+      }
+    }
+  }
 }));

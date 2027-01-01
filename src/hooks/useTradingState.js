@@ -152,6 +152,8 @@ export function useTradingState() {
     activeAccountIdRef,
     logsRef,
     setLogs,
+    summariesRef,
+    setSummaries,
     dailyStatsMap: dailyStatsMapRef.current,
     dailyStatsMapRef,
     setSessionDate,
@@ -307,10 +309,20 @@ export function useTradingState() {
         if (profile && profile.canCloudSync === true) {
           const syncRes = await executeTwoTierSync({}, {}, activeAccountId);
           if (!isCurrent) return;
+          const nextSummaries = { ...summariesRef.current };
+          let updatedAny = false;
+
+          if (syncRes && syncRes.syncedSummaries) {
+            for (const [d, remoteSum] of Object.entries(syncRes.syncedSummaries)) {
+              if (remoteSum && !nextSummaries[d]) {
+                nextSummaries[d] = remoteSum;
+                updatedAny = true;
+              }
+            }
+          }
+
           if (syncRes && syncRes.hasNewLogs && syncRes.syncedLogs && Object.keys(syncRes.syncedLogs).length > 0) {
             setLogs(prev => ({ ...prev, ...syncRes.syncedLogs }));
-            const nextSummaries = { ...summariesRef.current };
-            let updatedAny = false;
             for (const [d, raw] of Object.entries(syncRes.syncedLogs)) {
               if (!raw) continue;
               const fp = getLogContentFingerprint(raw);
@@ -326,11 +338,12 @@ export function useTradingState() {
                 } catch (e) { }
               }
             }
-            if (updatedAny) {
-              summariesRef.current = nextSummaries;
-              setSummaries(nextSummaries);
-              saveSummariesToStorage(nextSummaries, activeAccountId).catch(() => {});
-            }
+          }
+
+          if (updatedAny) {
+            summariesRef.current = nextSummaries;
+            setSummaries(nextSummaries);
+            saveSummariesToStorage(nextSummaries, activeAccountId).catch(() => {});
           }
         }
       } catch (err) {

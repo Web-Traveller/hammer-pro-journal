@@ -1,82 +1,60 @@
 import React from 'react';
-import { Line } from 'react-chartjs-2';
+import { Line, Bar } from 'react-chartjs-2';
 import {
-  TrendingUp,
   Percent,
   Award,
   Calendar,
-  Layers,
+  TrendingUp,
   Activity,
-  ArrowRight
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { smoothEquityChartOptions, getEquityGradient } from '../../utils/chartConfig';
 
 export function MobileDashboardView({
   dailyStatsMap = {},
+  dashboardMonthFilter = 'ALL',
+  setDashboardMonthFilter,
+  availableMonths = [],
+  handlePrevMonth,
+  handleNextMonth,
+  filteredDashboardAnalytics,
+  settings = {},
   onSelectDate,
   onNavigateToSession,
   onNavigateToCalendar
 }) {
-  const sortedDates = Object.keys(dailyStatsMap).sort();
+  const f = filteredDashboardAnalytics || {};
+  const curve = f.equityCurve || [];
 
-  let totalNetPnl = 0;
-  let totalGrossPnl = 0;
-  let totalTrades = 0;
-  let totalWinningTrades = 0;
-  let totalGrossProfit = 0;
-  let totalGrossLoss = 0;
-  let bestDay = { date: '', pnl: -Infinity };
-  let worstDay = { date: '', pnl: Infinity };
+  const totalNetPnl = f.finalNetPnl ?? f.totalPnl ?? 0;
+  const totalGrossPnl = f.grossPnl ?? totalNetPnl;
+  const totalTrades = f.totalTrades ?? 0;
+  const winRate = f.winRate ?? 0;
+  const profitFactor = f.profitFactor ?? 0;
+  const greenDays = f.greenDaysCount ?? 0;
+  const redDays = f.redDaysCount ?? 0;
 
-  const cumulativeCurve = [];
-  let runningPnl = 0;
-
-  sortedDates.forEach((d) => {
-    const stats = dailyStatsMap[d];
-    if (!stats) return;
-
-    const net = stats.netPnl ?? stats.pnl ?? 0;
-    const gross = stats.grossPnl ?? stats.pnl ?? net;
-    const orders = stats.totalOrders ?? stats.tradesCount ?? (stats.matchedTrades ? stats.matchedTrades.length : 0);
-    const winTrades = stats.winTradesCount !== undefined
-      ? stats.winTradesCount
-      : (stats.winRate !== undefined && orders > 0
-          ? Math.round((stats.winRate / 100) * orders)
-          : (net > 0 ? orders : 0));
-
-    const dayGrossProfit = stats.grossProfit !== undefined ? stats.grossProfit : (net > 0 ? net : 0);
-    const dayGrossLoss = stats.grossLoss !== undefined ? stats.grossLoss : (net < 0 ? Math.abs(net) : 0);
-
-    totalNetPnl += net;
-    totalGrossPnl += gross;
-    totalTrades += orders;
-    totalWinningTrades += winTrades;
-    totalGrossProfit += dayGrossProfit;
-    totalGrossLoss += dayGrossLoss;
-
-    if (net > bestDay.pnl) bestDay = { date: d, pnl: net };
-    if (net < worstDay.pnl) worstDay = { date: d, pnl: net };
-
-    runningPnl += net;
-    cumulativeCurve.push({ date: d, pnl: runningPnl });
+  let bestDay = null;
+  let worstDay = null;
+  curve.forEach(c => {
+    const val = c.dayPnl ?? 0;
+    if (!bestDay || val > bestDay.val) bestDay = { date: c.date, val };
+    if (!worstDay || val < worstDay.val) worstDay = { date: c.date, val };
   });
-
-  const overallWinRate = totalTrades > 0 ? ((totalWinningTrades / totalTrades) * 100).toFixed(1) : '0.0';
-  const overallProfitFactor = totalGrossLoss > 0
-    ? (totalGrossProfit / totalGrossLoss).toFixed(2)
-    : totalGrossProfit > 0 ? '99.99' : '0.00';
 
   const isGreen = totalNetPnl >= 0;
 
-  const chartData = {
-    labels: cumulativeCurve.map(c => c.date.slice(5)), // MM-DD
+  const equityChartData = {
+    labels: curve.map(c => c.date.slice(5)),
     datasets: [
       {
-        data: cumulativeCurve.map(c => c.pnl),
+        data: curve.map(c => c.cumulativePnl),
         borderColor: isGreen ? '#059669' : '#e11d48',
         backgroundColor: (context) => getEquityGradient(context),
         borderWidth: 2.5,
-        pointRadius: cumulativeCurve.length > 20 ? 0 : 3,
+        pointRadius: curve.length > 20 ? 0 : 3,
         pointBackgroundColor: isGreen ? '#059669' : '#e11d48',
         tension: 0.25,
         fill: true
@@ -84,21 +62,90 @@ export function MobileDashboardView({
     ]
   };
 
-  const chartOptions = smoothEquityChartOptions;
+  const recentBarSlice = curve.slice(-14);
+  const dailyBarData = {
+    labels: recentBarSlice.map(c => c.date.slice(5)),
+    datasets: [
+      {
+        label: 'Daily Net P&L ($)',
+        data: recentBarSlice.map(c => Number((c.dayPnl || 0).toFixed(2))),
+        backgroundColor: recentBarSlice.map(c => ((c.dayPnl || 0) >= 0 ? '#059669' : '#e11d48')),
+        borderRadius: 4
+      }
+    ]
+  };
+
+  const barOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { grid: { display: false }, ticks: { font: { size: 10 }, color: '#64748b' } },
+      y: { grid: { color: '#f1f5f9' }, ticks: { font: { size: 10 }, color: '#64748b' } }
+    }
+  };
 
   return (
     <div className="mobile-view-container">
-      {/* CUMULATIVE P&L HERO CARD */}
+      {/* MONTH FILTER BAR */}
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        backgroundColor: '#ffffff',
+        padding: '0.45rem 0.65rem',
+        borderRadius: '0.9rem',
+        border: '1px solid #e2e8f0',
+        gap: '6px'
+      }}>
+        <button
+          type="button"
+          className="mobile-pill-btn"
+          onClick={handlePrevMonth}
+          disabled={availableMonths.length === 0}
+          style={{ padding: '0.3rem 0.55rem' }}
+        >
+          <ChevronLeft size={15} />
+        </button>
+
+        <select
+          value={dashboardMonthFilter}
+          onChange={(e) => setDashboardMonthFilter?.(e.target.value)}
+          className="mobile-select"
+          style={{ border: 'none', background: 'transparent', fontWeight: 800, textAlign: 'center', padding: '0.2rem' }}
+        >
+          <option value="ALL">All Time ({Object.keys(dailyStatsMap).length} days)</option>
+          {availableMonths.map(m => (
+            <option key={m} value={m}>{m}</option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          className="mobile-pill-btn"
+          onClick={handleNextMonth}
+          disabled={availableMonths.length === 0}
+          style={{ padding: '0.3rem 0.55rem' }}
+        >
+          <ChevronRight size={15} />
+        </button>
+      </div>
+
+      {/* HERO P&L CARD */}
       <div className={`mobile-hero-card ${isGreen ? 'profit' : 'loss'}`}>
         <div className="mobile-hero-top">
-          <span className="mobile-hero-tag">OVERALL TRADING ACCOUNT</span>
-          <span style={{ fontSize: '0.78rem', fontWeight: 700, opacity: 0.9 }}>
-            {sortedDates.length} Days Traded
+          <span className="mobile-hero-tag">
+            {dashboardMonthFilter === 'ALL' ? 'ACCOUNT OVERVIEW' : dashboardMonthFilter}
+          </span>
+          <span style={{ fontSize: '0.76rem', fontWeight: 700, opacity: 0.9 }}>
+            {greenDays}W / {redDays}L Days
           </span>
         </div>
 
         <div className="mobile-hero-pnl-group">
-          <span className="mobile-hero-label">Total Realized Net P&amp;L</span>
+          <span className="mobile-hero-label">
+            {settings?.enableFees ? 'Realized Net P&L' : 'Realized Gross P&L'}
+          </span>
           <div className="mobile-hero-value">
             {totalNetPnl >= 0
               ? `+$${totalNetPnl.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -107,20 +154,20 @@ export function MobileDashboardView({
         </div>
 
         <div className="mobile-hero-footer">
-          <span>Gross P&amp;L: <strong>${totalGrossPnl.toFixed(2)}</strong></span>
-          <span>Total Trades: <strong>{totalTrades.toLocaleString()}</strong></span>
+          <span>Gross: <strong>${totalGrossPnl.toFixed(2)}</strong></span>
+          <span>Trades: <strong>{totalTrades.toLocaleString()}</strong></span>
         </div>
       </div>
 
-      {/* 4 OVERALL METRICS */}
+      {/* 4 CORE METRICS */}
       <div className="mobile-metrics-grid">
         <div className="mobile-metric-card">
           <div className="mobile-metric-header">
-            <span>Overall Win Rate</span>
+            <span>Win Rate</span>
             <Percent size={14} color="#059669" />
           </div>
-          <div className="mobile-metric-val" style={{ color: Number(overallWinRate) >= 50 ? '#059669' : '#e11d48' }}>
-            {overallWinRate}%
+          <div className="mobile-metric-val" style={{ color: Number(winRate) >= 50 ? '#059669' : '#e11d48' }}>
+            {Number(winRate).toFixed(1)}%
           </div>
         </div>
 
@@ -129,73 +176,86 @@ export function MobileDashboardView({
             <span>Profit Factor</span>
             <Award size={14} color="#0284c7" />
           </div>
-          <div className="mobile-metric-val" style={{ color: Number(overallProfitFactor) >= 1.5 ? '#0284c7' : 'inherit' }}>
-            {Number(overallProfitFactor) >= 99 ? '∞' : overallProfitFactor}
+          <div className="mobile-metric-val" style={{ color: Number(profitFactor) >= 1.5 ? '#0284c7' : 'inherit' }}>
+            {Number(profitFactor) >= 99 ? '∞' : Number(profitFactor).toFixed(2)}
           </div>
         </div>
 
         <div className="mobile-metric-card">
           <div className="mobile-metric-header">
-            <span>Best Session</span>
+            <span>Best Day</span>
             <TrendingUp size={14} color="#059669" />
           </div>
           <div className="mobile-metric-val" style={{ fontSize: '1.05rem', color: '#059669' }}>
-            {bestDay.date ? `+$${bestDay.pnl.toFixed(2)}` : '$0.00'}
+            {bestDay ? `+$${bestDay.val.toFixed(2)}` : '$0.00'}
           </div>
         </div>
 
         <div className="mobile-metric-card">
           <div className="mobile-metric-header">
-            <span>Worst Session</span>
+            <span>Worst Day</span>
             <Activity size={14} color="#e11d48" />
           </div>
           <div className="mobile-metric-val" style={{ fontSize: '1.05rem', color: '#e11d48' }}>
-            {worstDay.date ? `-$${Math.abs(worstDay.pnl).toFixed(2)}` : '$0.00'}
+            {worstDay && worstDay.val < 0 ? `-$${Math.abs(worstDay.val).toFixed(2)}` : '$0.00'}
           </div>
         </div>
       </div>
 
-      {/* CUMULATIVE EQUITY CURVE */}
-      {cumulativeCurve.length > 0 && (
+      {/* DAILY P&L BAR CHART */}
+      {recentBarSlice.length > 0 && (
         <div className="mobile-chart-card">
           <div className="mobile-chart-header">
-            <span>Cumulative Portfolio Equity</span>
-            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: isGreen ? '#059669' : '#e11d48' }}>
-              {sortedDates.length} Sessions Curve
+            <span>Daily P&amp;L</span>
+            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b' }}>
+              Last {recentBarSlice.length} sessions
             </span>
           </div>
-          <div className="mobile-chart-canvas">
-            <Line data={chartData} options={chartOptions} />
+          <div className="mobile-chart-canvas" style={{ height: '140px' }}>
+            <Bar data={dailyBarData} options={barOptions} />
           </div>
         </div>
       )}
 
-      {/* RECENT SESSIONS LIST (Top 4) */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-        <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-          Recent Sessions (Top 4 of {sortedDates.length})
+      {/* CUMULATIVE EQUITY CURVE */}
+      {curve.length > 0 && (
+        <div className="mobile-chart-card">
+          <div className="mobile-chart-header">
+            <span>Portfolio Equity</span>
+            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: isGreen ? '#059669' : '#e11d48' }}>
+              {curve.length} Sessions
+            </span>
+          </div>
+          <div className="mobile-chart-canvas" style={{ height: '155px' }}>
+            <Line data={equityChartData} options={smoothEquityChartOptions} />
+          </div>
+        </div>
+      )}
+
+      {/* RECENT SESSIONS (Top 4) */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+        <div style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          Recent Sessions
         </div>
         <div className="mobile-stock-list">
-          {sortedDates.slice().reverse().slice(0, 4).map((dateStr) => {
-            const stats = dailyStatsMap[dateStr];
-            if (!stats) return null;
-
-            const pnl = stats.netPnl ?? stats.pnl ?? 0;
-            const trades = stats.totalOrders ?? stats.tradesCount ?? 0;
+          {curve.slice().reverse().slice(0, 4).map((item) => {
+            const stats = dailyStatsMap[item.date];
+            const pnl = item.dayPnl ?? 0;
+            const trades = stats?.totalOrders ?? stats?.tradesCount ?? 0;
             const dayGreen = pnl >= 0;
 
             return (
               <div
-                key={dateStr}
+                key={item.date}
                 className="mobile-stock-row"
                 onClick={() => {
-                  onSelectDate(dateStr);
+                  onSelectDate(item.date);
                   onNavigateToSession();
                 }}
               >
                 <div>
-                  <div className="mobile-stock-sym">{dateStr}</div>
-                  <div className="mobile-stock-shares">{trades} trades executed</div>
+                  <div className="mobile-stock-sym">{item.date}</div>
+                  <div className="mobile-stock-shares">{trades} trades</div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <div className="mobile-stock-pnl" style={{ color: dayGreen ? '#059669' : '#e11d48' }}>
@@ -208,29 +268,15 @@ export function MobileDashboardView({
           })}
         </div>
 
-        {sortedDates.length > 4 && onNavigateToCalendar && (
+        {onNavigateToCalendar && Object.keys(dailyStatsMap).length > 0 && (
           <button
             onClick={onNavigateToCalendar}
-            style={{
-              backgroundColor: '#ffffff',
-              border: '1px solid var(--border-light, #e5e7eb)',
-              borderRadius: '0.85rem',
-              color: 'var(--hero-green, #064e3b)',
-              padding: '0.75rem',
-              fontWeight: 800,
-              fontSize: '0.82rem',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '0.5rem',
-              cursor: 'pointer',
-              boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
-              marginTop: '0.25rem'
-            }}
+            className="mobile-btn-secondary"
+            style={{ width: '100%', padding: '0.68rem', color: '#064e3b' }}
             type="button"
           >
             <Calendar size={15} />
-            <span>View All {sortedDates.length} Sessions in Calendar</span>
+            <span>Open Calendar</span>
           </button>
         )}
       </div>

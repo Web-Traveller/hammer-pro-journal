@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { getDeletedSessionsTombstones } from '../services/storageService';
+import { getDeletedSessionsTombstones, saveSummariesToStorage } from '../services/storageService';
 import {
   getActiveUserProfile,
   subscribeSyncStatus,
@@ -16,6 +16,8 @@ export function useCloudSyncState({
   activeAccountIdRef,
   logsRef,
   setLogs,
+  summariesRef,
+  setSummaries,
   dailyStatsMap,
   dailyStatsMapRef,
   setSessionDate,
@@ -109,6 +111,24 @@ export function useCloudSyncState({
           }
           return statusPayload.profile;
         });
+      }
+
+      if (statusPayload.syncedSummaries && Object.keys(statusPayload.syncedSummaries).length > 0 && setSummaries && summariesRef) {
+        const tombstones = getDeletedSessionsTombstones(activeAccountIdRef.current);
+        const nextSummaries = { ...(summariesRef.current || {}) };
+        let changed = false;
+        for (const [d, remoteSum] of Object.entries(statusPayload.syncedSummaries)) {
+          if (tombstones[d] || !remoteSum) continue;
+          if (!nextSummaries[d]) {
+            nextSummaries[d] = remoteSum;
+            changed = true;
+          }
+        }
+        if (changed) {
+          summariesRef.current = nextSummaries;
+          setSummaries(nextSummaries);
+          saveSummariesToStorage(nextSummaries, activeAccountIdRef.current).catch(() => {});
+        }
       }
 
       if (statusPayload.hasNewLogs && statusPayload.syncedLogs && Object.keys(statusPayload.syncedLogs).length > 0) {

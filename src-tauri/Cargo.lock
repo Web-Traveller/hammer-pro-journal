@@ -3997,7 +3997,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-app"
-version = "2.3.7"
+version = "2.4.0"
 dependencies = [
  "serde",
  "serde_json",

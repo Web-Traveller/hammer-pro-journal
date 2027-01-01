@@ -561,6 +561,68 @@ let lastSyncExecutionTime = 0;
 let hasAccountIdChecked = false;
 let hasAccountIdInStats = false;
 
+export const ACTIVE_RAW_LOG_WINDOW_DAYS = 45;
+
+function subtractDaysIso(isoDateStr, days) {
+  if (!isoDateStr || !/^\d{4}-\d{2}-\d{2}$/.test(isoDateStr)) return '';
+  const d = new Date(`${isoDateStr}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return '';
+  d.setUTCDate(d.getUTCDate() - days);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Normalizes a remote Master Snapshot session entry or Supabase daily_session_stats row
+ * into a lightweight v3 DaySummary so 45+ day old dates render immediately in
+ * Dashboard, Calendar, and Stock Analysis without downloading raw .txt logs.
+ */
+export function buildSummaryFromRemoteEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (entry.daySummary && entry.daySummary.v === 3) {
+    return { ...entry.daySummary, isSummaryOnly: true };
+  }
+
+  const grossPnl = Number(entry.grossPnl ?? entry.gross_pnl ?? entry.pnl ?? 0);
+  const netPnl = Number(entry.netPnl ?? entry.net_pnl ?? entry.pnl ?? grossPnl);
+  const totalOrders = Number(entry.totalOrders ?? entry.total_trades ?? 0);
+  const winRate = Number(entry.winRate ?? entry.win_rate ?? 0);
+  const winningTrades = entry.winningTrades !== undefined
+    ? Number(entry.winningTrades)
+    : (totalOrders > 0 ? Math.round((winRate / 100) * totalOrders) : (grossPnl > 0 ? 1 : 0));
+  const losingTrades = entry.losingTrades !== undefined
+    ? Number(entry.losingTrades)
+    : Math.max(0, totalOrders - winningTrades);
+  const avgHoldSeconds = Number(entry.avgHoldTime ?? entry.avg_hold_seconds ?? 0);
+  const stockBreakdown = Array.isArray(entry.stockBreakdown) ? entry.stockBreakdown : [];
+
+  return {
+    v: 3,
+    isSummaryOnly: true,
+    fingerprint: entry.contentHash || 'remote_summary',
+    grossPnl,
+    netPnl,
+    fees: Number(entry.fees ?? Math.max(0, grossPnl - netPnl)),
+    winRate,
+    profitFactor: Number(entry.profitFactor ?? entry.profit_factor ?? 0),
+    grossProfit: entry.grossProfit !== undefined ? Number(entry.grossProfit) : (grossPnl > 0 ? grossPnl : 0),
+    grossLoss: entry.grossLoss !== undefined ? Number(entry.grossLoss) : (grossPnl < 0 ? Math.abs(grossPnl) : 0),
+    roundTripShares: Number(entry.roundTripShares ?? entry.round_trip_shares ?? 0),
+    totalVolume: Number(entry.totalVolume ?? ((entry.roundTripShares ?? entry.round_trip_shares ?? 0) * 2)),
+    totalOrders,
+    winningTrades,
+    losingTrades,
+    totalHoldSeconds: Number(entry.totalHoldSeconds ?? (avgHoldSeconds * (totalOrders || 1))),
+    holdTradesCount: Number(entry.holdTradesCount ?? totalOrders),
+    feeBreakdown: entry.feeBreakdown || null,
+    longStats: entry.longStats || { count: 0, pnl: 0 },
+    shortStats: entry.shortStats || { count: 0, pnl: 0 },
+    symbols: entry.symbols || stockBreakdown.map(s => s.symbol).filter(Boolean),
+    stockBreakdown,
+    ecnBreakdown: Array.isArray(entry.ecnBreakdown) ? entry.ecnBreakdown : [],
+    timeOfDayAnalytics: entry.timeOfDayAnalytics || {}
+  };
+}
+
 export async function checkHasAccountIdColumn() {
   if (hasAccountIdChecked) return hasAccountIdInStats;
   try {
@@ -674,6 +736,8 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         // STEP 1: PULL FIRST (Cloudflare R2 + Supabase -> Device Local Disk)
         // ==========================================
         let syncedNewLogs = false;
+        let hasNewSummaries = false;
+        const syncedSummaries = {};
         const tombstones = getDeletedSessionsTombstones(safeAccountId);
         const updatedLocalLogs = { ...allLocalLogs };
 
@@ -683,16 +747,12 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         }
 
         // A. Pull Master Snapshot from Cloudflare R2 for this specific account
-        // Retained in scope so STEP 2 can do delta-only uploads (skip unchanged sessions).
+        // Retained in scope so STEP 2 can do delta-only uploads (skip unchanged sessions)
+        // and preserve cold archive (>45 day) entries.
         let cloudSnapshot = null;
         try {
           cloudSnapshot = await downloadMasterSnapshot(profile.id, safeAccountId);
 
-          // Cross-device delete propagation: merge the cloud tombstone list into
-          // local tombstones BEFORE pulling, so a session deleted on another device
-          // is dropped here instead of being re-uploaded (resurrected) by STEP 2.
-          // Only explicitly-listed dates are removed — local sessions merely absent
-          // from an older snapshot are never touched.
           const remoteDeleted = (cloudSnapshot && cloudSnapshot.deletedSessions) || {};
           for (const delDate of Object.keys(remoteDeleted)) {
             if (!tombstones[delDate]) {
@@ -705,11 +765,6 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
             delete updatedLocalLogs[delDate];
           }
 
-          // Un-delete convergence: if the cloud snapshot affirmatively carries a
-          // session (with log key) that we tombstoned, AND the snapshot is newer
-          // than our tombstone, someone re-imported it after our delete — drop the
-          // local tombstone so the pull below restores it. Stale snapshots (older
-          // than the tombstone) or silent omissions never trigger this.
           try {
             const snapTime = new Date(cloudSnapshot.updatedAt).getTime();
             if (cloudSnapshot.sessions && !isNaN(snapTime)) {
@@ -723,32 +778,12 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
               }
             }
           } catch (e) { }
-
-          if (cloudSnapshot && cloudSnapshot.sessions) {
-            for (const sDate of Object.keys(cloudSnapshot.sessions)) {
-              if (tombstones[sDate]) continue; // Never re-pull deleted session
-
-              const item = cloudSnapshot.sessions[sDate];
-              if (item && item.journalNote) {
-                await saveJournalToStorage(sDate, item.journalNote, safeAccountId);
-              }
-
-              // Download missing log file from cloud
-              if (!updatedLocalLogs[sDate]) {
-                const rawLogFromR2 = await downloadRawLogFromCloud(profile.id, safeAccountId, sDate);
-                if (rawLogFromR2) {
-                  await persistLog(sDate, rawLogFromR2, safeAccountId);
-                  updatedLocalLogs[sDate] = rawLogFromR2;
-                  syncedNewLogs = true;
-                }
-              }
-            }
-          }
         } catch (e) {
           console.warn('[Cloud Sync] Master snapshot pull note:', e);
         }
 
         // B. Query Supabase daily_session_stats for missing session metadata
+        let dbSessionsList = [];
         try {
           const hasAccountCol = await checkHasAccountIdColumn();
           let statsQuery = supabase
@@ -761,25 +796,75 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
           }
 
           const { data: dbSessions, error: dbStatsErr } = await statsQuery;
-
           if (!dbStatsErr && Array.isArray(dbSessions)) {
-            for (const session of dbSessions) {
-              const sDate = session.session_date;
-              if (sDate && !tombstones[sDate] && !updatedLocalLogs[sDate]) {
-                const rawLog = await downloadRawLogFromCloud(profile.id, safeAccountId, sDate);
-                if (rawLog) {
-                  await persistLog(sDate, rawLog, safeAccountId);
-                  updatedLocalLogs[sDate] = rawLog;
-                  syncedNewLogs = true;
-                }
-              }
-              if (sDate && !tombstones[sDate] && session.journal_note) {
-                await saveJournalToStorage(sDate, session.journal_note, safeAccountId);
-              }
-            }
+            dbSessionsList = dbSessions;
           }
         } catch (e) {
           console.warn('[Cloud Sync] Supabase stats query exception:', e);
+        }
+
+        // Determine the Hot 45-Day Cutoff anchored to the latest active date across local + remote.
+        // Dates >= cutoffDate pull raw .txt logs; dates < cutoffDate (45+ days old) pull ONLY
+        // lightweight summary numbers so old history renders instantly with zero R2 raw log downloads.
+        const allKnownDates = [
+          ...Object.keys(updatedLocalLogs),
+          ...Object.keys((cloudSnapshot && cloudSnapshot.sessions) || {}),
+          ...dbSessionsList.map(s => s.session_date).filter(Boolean)
+        ].filter(d => !tombstones[d] && /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+        const latestKnownDate = allKnownDates.length > 0 ? allKnownDates[allKnownDates.length - 1] : '';
+        const hotWindowDays = options.activeWindowDays ?? ACTIVE_RAW_LOG_WINDOW_DAYS;
+        const hotCutoffDate = (!options.pullAllRawLogs && latestKnownDate)
+          ? subtractDaysIso(latestKnownDate, hotWindowDays)
+          : '';
+        const isColdArchiveDate = (dateStr) => Boolean(hotCutoffDate && /^\d{4}-\d{2}-\d{2}$/.test(dateStr) && dateStr < hotCutoffDate);
+
+        if (cloudSnapshot && cloudSnapshot.sessions) {
+          for (const sDate of Object.keys(cloudSnapshot.sessions)) {
+            if (tombstones[sDate]) continue;
+
+            const item = cloudSnapshot.sessions[sDate];
+            const summaryObj = buildSummaryFromRemoteEntry(item);
+            if (summaryObj) {
+              syncedSummaries[sDate] = summaryObj;
+              hasNewSummaries = true;
+            }
+            if (item && item.journalNote) {
+              await saveJournalToStorage(sDate, item.journalNote, safeAccountId);
+            }
+
+            if (!updatedLocalLogs[sDate] && !isColdArchiveDate(sDate)) {
+              const rawLogFromR2 = await downloadRawLogFromCloud(profile.id, safeAccountId, sDate);
+              if (rawLogFromR2) {
+                await persistLog(sDate, rawLogFromR2, safeAccountId);
+                updatedLocalLogs[sDate] = rawLogFromR2;
+                syncedNewLogs = true;
+              }
+            }
+          }
+        }
+
+        for (const session of dbSessionsList) {
+          const sDate = session.session_date;
+          if (!sDate || tombstones[sDate]) continue;
+
+          if (!syncedSummaries[sDate]) {
+            const summaryObj = buildSummaryFromRemoteEntry(session);
+            if (summaryObj) {
+              syncedSummaries[sDate] = summaryObj;
+              hasNewSummaries = true;
+            }
+          }
+          if (session.journal_note) {
+            await saveJournalToStorage(sDate, session.journal_note, safeAccountId);
+          }
+          if (!updatedLocalLogs[sDate] && !isColdArchiveDate(sDate)) {
+            const rawLog = await downloadRawLogFromCloud(profile.id, safeAccountId, sDate);
+            if (rawLog) {
+              await persistLog(sDate, rawLog, safeAccountId);
+              updatedLocalLogs[sDate] = rawLog;
+              syncedNewLogs = true;
+            }
+          }
         }
 
         // ==========================================
@@ -850,6 +935,12 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
             roundTripShares: stats.roundTripShares || 0,
             avgHoldTime: stats.avgHoldTime || 0,
             profitFactor: stats.profitFactor || 0,
+            grossProfit: stats.grossProfit,
+            grossLoss: stats.grossLoss,
+            longStats: stats.longStats,
+            shortStats: stats.shortStats,
+            ecnBreakdown: stats.ecnBreakdown,
+            timeOfDayAnalytics: stats.stockTimeMatrix?.overallSlots || stats.timeOfDayAnalytics,
             stockBreakdown: stats.stockBreakdown || [],
             journalNote: journal || '',
             r2LogKey: r2LogKey || '',
@@ -885,8 +976,17 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
           await processDate(dateStr);
         }
 
+        // Preserve cold-archive entries (>45 days) from cloudSnapshot that were intentionally kept as summary-only
+        if (cloudSnapshot && cloudSnapshot.sessions) {
+          for (const [oldDate, oldEntry] of Object.entries(cloudSnapshot.sessions)) {
+            if (!tombstones[oldDate] && !masterSessionsSummary[oldDate] && oldEntry) {
+              masterSessionsSummary[oldDate] = oldEntry;
+            }
+          }
+        }
+
         // 1. Upload Master Snapshot JSON to Cloudflare R2 strictly for this account
-        if (combinedDates.length > 0) {
+        if (combinedDates.length > 0 || Object.keys(masterSessionsSummary).length > 0) {
           const masterSnapshotPayload = {
             version: APP_VERSION,
             userId: profile.id,
@@ -974,7 +1074,9 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
         notifySyncStatus('synced', 'All sessions synced across devices!', {
           profile,
           syncedLogs: finalLocalLogs,
+          syncedSummaries,
           hasNewLogs: syncedNewLogs,
+          hasNewSummaries,
           accountId: safeAccountId
         });
 
@@ -982,7 +1084,9 @@ export async function executeTwoTierSync(dailyStatsMap = {}, options = {}, accou
           success: true,
           mode: 'cloud',
           syncedLogs: finalLocalLogs,
+          syncedSummaries,
           hasNewLogs: syncedNewLogs,
+          hasNewSummaries,
           accountId: safeAccountId
         };
       }

@@ -33,8 +33,8 @@ export function getIntradayChartOptions(curve = []) {
     responsive: true,
     maintainAspectRatio: false,
     animation: {
-      duration: 800,
-      easing: 'easeInOutQuart'
+      duration: 400,
+      easing: 'easeOutQuart'
     },
     elements: {
       line: {
@@ -112,8 +112,8 @@ export const smoothEquityChartOptions = {
   responsive: true,
   maintainAspectRatio: false,
   animation: {
-    duration: 800,
-    easing: 'easeInOutQuart'
+    duration: 400,
+    easing: 'easeOutQuart'
   },
   elements: {
     line: {
@@ -145,16 +145,87 @@ export const smoothEquityChartOptions = {
       grid: { display: false },
       ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 10, color: '#9ca3af', font: { size: 11 } }
     },
-    y: {
-      grid: { color: '#f3f4f6' },
-      ticks: {
-        color: '#9ca3af',
-        font: { size: 11 },
-        callback: (val) => {
-          const num = Number(val);
-          return isNaN(num) ? '$0.00' : (num >= 0 ? '$' : '-$') + Math.abs(num).toFixed(2);
+      y: {
+        grid: { color: '#f3f4f6' },
+        ticks: {
+          color: '#9ca3af',
+          font: { size: 11 },
+          callback: (val) => {
+            const num = Number(val);
+            return isNaN(num) ? '$0.00' : (num >= 0 ? '$' : '-$') + Math.abs(num).toFixed(2);
+          }
         }
       }
     }
-  }
-};
+  };
+
+/**
+ * Daily Net/Gross P&L Bar Chart configuration matching the dark institutional tooltip style.
+ */
+export function getDailyPnlBarChartOptions(bars = [], showFees = false) {
+  return {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: {
+      duration: 500,
+      easing: 'easeOutQuart'
+    },
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: '#0f172a',
+        titleColor: '#94a3b8',
+        bodyColor: '#f8fafc',
+        borderColor: '#334155',
+        borderWidth: 1,
+        padding: 10,
+        cornerRadius: 8,
+        displayColors: false,
+        callbacks: {
+          title: (items) => {
+            if (!items.length) return '';
+            const raw = bars[items[0].dataIndex];
+            return raw ? raw.date : '';
+          },
+          label: (context) => {
+            const raw = bars[context.dataIndex];
+            if (!raw) {
+              const num = Number(context.raw) || 0;
+              return `P&L: ${num >= 0 ? '+$' : '-$'}${Math.abs(num).toFixed(2)}`;
+            }
+            const netNum = Number(raw.dayPnl) || 0;
+            const grossNum = Number(raw.grossPnl) || 0;
+            const feeNum = Number(raw.fees) || 0;
+            const lines = [
+              `${showFees ? 'Net' : 'Session'} P&L: ${netNum >= 0 ? '+$' : '-$'}${Math.abs(netNum).toFixed(2)}`
+            ];
+            if (showFees && feeNum > 0) {
+              lines.push(`Gross: ${grossNum >= 0 ? '+$' : '-$'}${Math.abs(grossNum).toFixed(2)} • Fees: -$${feeNum.toFixed(2)}`);
+            }
+            if (raw.tradesCount > 0) {
+              lines.push(`${raw.tradesCount} Trade(s)`);
+            }
+            return lines;
+          }
+        }
+      }
+    },
+    scales: {
+      x: {
+        grid: { display: false },
+        ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 10, color: '#9ca3af', font: { size: 11 } }
+      },
+      y: {
+        grid: { color: '#f3f4f6' },
+        ticks: {
+          color: '#9ca3af',
+          font: { size: 11 },
+          callback: (val) => {
+            const num = Number(val);
+            return isNaN(num) ? '$0.00' : (num >= 0 ? '$' : '-$') + Math.abs(num).toFixed(2);
+          }
+        }
+      }
+    }
+  };
+}

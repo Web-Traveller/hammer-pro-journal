@@ -29,6 +29,7 @@ import {
 import { formatTimeLabel, isDarkpool } from '../../parser';
 import { formatDisplayDate, getTimezoneDisplayTitle, getSessionPhaseRanges } from '../../services/timeService';
 import { getEquityGradient, getIntradayChartOptions } from '../../utils/chartConfig';
+import { SessionFeesTab } from './SessionFeesTab';
 
 const monthNames = [
   "January", "February", "March", "April", "May", "June",
@@ -653,6 +654,12 @@ export function SingleSessionView({
               <BookOpen size={15} style={{ verticalAlign: 'middle', marginRight: '4px' }} /> Session Highlights
             </button>
             <button 
+              className={`tab-btn ${sessionTab === 'fees' ? 'active' : ''}`}
+              onClick={() => setSessionTab('fees')}
+            >
+              <DollarSign size={15} style={{ verticalAlign: 'middle', marginRight: '4px' }} /> Fee Breakdown
+            </button>
+            <button 
               className={`tab-btn ${sessionTab === 'raw' ? 'active' : ''}`}
               onClick={() => setSessionTab('raw')}
             >
@@ -1092,6 +1099,15 @@ export function SingleSessionView({
                 </button>
               </div>
             </div>
+          )}
+
+          {/* TAB 7: DETAILED ITEMIZED FEE BREAKDOWN */}
+          {sessionTab === 'fees' && (
+            <SessionFeesTab
+              sessionDate={sessionDate}
+              analytics={singleSessionAnalytics}
+              settings={settings}
+            />
           )}
         </div>
       ) : isLoadingSession ? (

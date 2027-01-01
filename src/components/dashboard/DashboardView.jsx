@@ -1,6 +1,8 @@
-import React from 'react';
-import { Line } from 'react-chartjs-2';
+import React, { useState } from 'react';
+import { Line, Bar } from 'react-chartjs-2';
 import { getTimezoneDisplayTitle } from '../../services/timeService';
+import { getDailyPnlBarChartOptions } from '../../utils/chartConfig';
+import { FeeBreakdownCard } from '../common/FeeBreakdownCard';
 import {
   ChevronLeft,
   ChevronRight,
@@ -29,6 +31,8 @@ export function DashboardView({
   timezone = 'US_EASTERN',
   smoothEquityChartOptions
 }) {
+  const [barRange, setBarRange] = useState('recent'); // 'recent' (last 30) | 'all'
+
   const formatHoldTime = (secs) => {
     if (!secs || secs < 0) return '0s';
     if (secs < 60) return `${Math.round(secs)}s`;
@@ -37,24 +41,52 @@ export function DashboardView({
     return `${m}m ${s}s`;
   };
 
+  const fullCurve = filteredDashboardAnalytics?.equityCurve || [];
+  const barSeries = React.useMemo(() => {
+    if (barRange === 'recent' && fullCurve.length > 30) {
+      return fullCurve.slice(-30);
+    }
+    return fullCurve;
+  }, [fullCurve, barRange]);
+
   const cumulativeEquityChartData = React.useMemo(() => {
-    if (!filteredDashboardAnalytics || !filteredDashboardAnalytics.equityCurve) return null;
-    const curve = filteredDashboardAnalytics.equityCurve;
+    if (!fullCurve || fullCurve.length === 0) return null;
     return {
-      labels: curve.map(c => c.date),
+      labels: fullCurve.map(c => c.date),
       datasets: [
         {
           label: 'Accumulated Equity ($)',
-          data: curve.map(c => c.cumulativePnl),
+          data: fullCurve.map(c => c.cumulativePnl),
           borderColor: filteredDashboardAnalytics.totalPnl >= 0 ? '#10b981' : '#f43f5e',
           backgroundColor: filteredDashboardAnalytics.totalPnl >= 0 ? 'rgba(16, 185, 129, 0.08)' : 'rgba(244, 63, 94, 0.08)',
           fill: true,
-          pointRadius: curve.length > 30 ? 0 : 3,
+          pointRadius: fullCurve.length > 30 ? 0 : 3,
           pointHoverRadius: 6
         }
       ]
     };
-  }, [filteredDashboardAnalytics]);
+  }, [fullCurve, filteredDashboardAnalytics?.totalPnl]);
+
+  const dailyPnlBarData = React.useMemo(() => {
+    if (!barSeries || barSeries.length === 0) return null;
+    return {
+      labels: barSeries.map(c => c.date.slice(5)),
+      datasets: [
+        {
+          label: 'Daily P&L ($)',
+          data: barSeries.map(c => c.dayPnl),
+          backgroundColor: barSeries.map(c => (c.dayPnl >= 0 ? 'rgba(16, 185, 129, 0.85)' : 'rgba(244, 63, 94, 0.85)')),
+          hoverBackgroundColor: barSeries.map(c => (c.dayPnl >= 0 ? '#059669' : '#e11d48')),
+          borderRadius: 4,
+          maxBarThickness: 28
+        }
+      ]
+    };
+  }, [barSeries]);
+
+  const dailyBarOptions = React.useMemo(() => {
+    return getDailyPnlBarChartOptions(barSeries, Boolean(settings?.enableFees));
+  }, [barSeries, settings?.enableFees]);
 
   return (
     <div>
@@ -214,20 +246,67 @@ export function DashboardView({
         </div>
       </div>
 
-      {/* Monthly Accumulated Intraday Equity Growth Chart */}
-      <div className="card" style={{ marginBottom: '1.5rem' }}>
-        <div className="card-top">
-          <span className="card-title" style={{ fontSize: '1rem', color: 'var(--text-main)', fontWeight: 700 }}>
-            {dashboardMonthFilter === 'ALL' ? 'All-Time Accumulated Equity Curve' : `Accumulated Equity Growth (${dashboardMonthFilter})`}
-          </span>
-          <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-            Timezone: {getTimezoneDisplayTitle(null, timezone)}
-          </span>
+      {/* Paired Equity Curve + Daily Session P&L Bar Chart */}
+      <div className="dashboard-charts-grid">
+        <div className="card">
+          <div className="card-top">
+            <div>
+              <span className="card-title" style={{ fontSize: '1rem', color: 'var(--text-main)', fontWeight: 700 }}>
+                {dashboardMonthFilter === 'ALL' ? 'Accumulated Equity Curve' : `Equity Growth (${dashboardMonthFilter})`}
+              </span>
+              <span style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                Timezone: {getTimezoneDisplayTitle(null, timezone)}
+              </span>
+            </div>
+          </div>
+          <div className="chart-container">
+            {cumulativeEquityChartData && <Line data={cumulativeEquityChartData} options={smoothEquityChartOptions} />}
+          </div>
         </div>
-        <div className="chart-container">
-          {cumulativeEquityChartData && <Line data={cumulativeEquityChartData} options={smoothEquityChartOptions} />}
+
+        <div className="card">
+          <div className="card-top" style={{ gap: '0.75rem', flexWrap: 'wrap' }}>
+            <div>
+              <span className="card-title" style={{ fontSize: '1rem', color: 'var(--text-main)', fontWeight: 700 }}>
+                Daily Session P&amp;L
+              </span>
+              <span style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                Avg Green: <strong style={{ color: 'var(--hero-green)' }}>+${(filteredDashboardAnalytics.avgGreenDay || 0).toFixed(2)}</strong>
+                {' '}• Avg Red: <strong style={{ color: 'var(--rose-text)' }}>-${(filteredDashboardAnalytics.avgRedDay || 0).toFixed(2)}</strong>
+                {' '}• {filteredDashboardAnalytics.greenDaysCount || 0}W / {filteredDashboardAnalytics.redDaysCount || 0}L
+              </span>
+            </div>
+            {fullCurve.length > 30 && (
+              <div className="segmented-pill-group">
+                <button
+                  type="button"
+                  className={`segmented-pill-btn ${barRange === 'recent' ? 'active' : ''}`}
+                  onClick={() => setBarRange('recent')}
+                >
+                  Last 30
+                </button>
+                <button
+                  type="button"
+                  className={`segmented-pill-btn ${barRange === 'all' ? 'active' : ''}`}
+                  onClick={() => setBarRange('all')}
+                >
+                  All ({fullCurve.length})
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="chart-container">
+            {dailyPnlBarData && <Bar data={dailyPnlBarData} options={dailyBarOptions} />}
+          </div>
         </div>
       </div>
+
+      {/* Cost Breakdown & Fee-Drag Diagnostics */}
+      <FeeBreakdownCard
+        feeSummary={filteredDashboardAnalytics.feeAnalytics}
+        title={dashboardMonthFilter === 'ALL' ? 'Cumulative Cost Breakdown & Fee Drag' : `Cost Breakdown & Fee Drag (${dashboardMonthFilter})`}
+        scope="dashboard"
+      />
 
       {/* Intraday Time-of-Day Performance Breakdown */}
       {hourlyAnalytics && hourlyAnalytics.length > 0 && (

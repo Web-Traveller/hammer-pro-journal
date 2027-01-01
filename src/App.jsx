@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import './App.css';
 import { useTradingState } from './hooks/useTradingState';
 import { smoothIntradayChartOptions, smoothEquityChartOptions } from './utils/chartConfig';
@@ -7,24 +7,25 @@ import { smoothIntradayChartOptions, smoothEquityChartOptions } from './utils/ch
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { Sidebar } from './components/common/Sidebar';
 import { Header } from './components/common/Header';
-import { SingleSessionView } from './components/session/SingleSessionView';
-import { DashboardView } from './components/dashboard/DashboardView';
-import { ECNAnalyticsView } from './components/analytics/ECNAnalyticsView';
-import { StockAnalysisView } from './components/analytics/StockAnalysisView';
-import { HeatmapView } from './components/analytics/HeatmapView';
-import { ImportLogsView } from './components/import/ImportLogsView';
-import { SettingsView } from './components/settings/SettingsView';
-import { PreImportModal } from './components/modals/PreImportModal';
-import { DeleteConfirmModal } from './components/modals/DeleteConfirmModal';
-import { AuthProfileModal } from './components/modals/AuthProfileModal';
-import { AccountsModal } from './components/modals/AccountsModal';
-import { ForceUpdateModal } from './components/modals/ForceUpdateModal';
-import { DeviceBlockedModal } from './components/modals/DeviceBlockedModal';
-import { LicenseGateModal } from './components/modals/LicenseGateModal';
-import { MandatoryAuthGateModal } from './components/modals/MandatoryAuthGateModal';
 import { AnnouncementBanner } from './components/common/AnnouncementBanner';
-import { MobileApp } from './mobile/MobileApp';
-import { MobileAuthScreen } from './mobile/components/MobileAuthScreen';
+
+const SingleSessionView = lazy(() => import('./components/session/SingleSessionView').then(m => ({ default: m.SingleSessionView })));
+const DashboardView = lazy(() => import('./components/dashboard/DashboardView').then(m => ({ default: m.DashboardView })));
+const ECNAnalyticsView = lazy(() => import('./components/analytics/ECNAnalyticsView').then(m => ({ default: m.ECNAnalyticsView })));
+const StockAnalysisView = lazy(() => import('./components/analytics/StockAnalysisView').then(m => ({ default: m.StockAnalysisView })));
+const HeatmapView = lazy(() => import('./components/analytics/HeatmapView').then(m => ({ default: m.HeatmapView })));
+const ImportLogsView = lazy(() => import('./components/import/ImportLogsView').then(m => ({ default: m.ImportLogsView })));
+const SettingsView = lazy(() => import('./components/settings/SettingsView').then(m => ({ default: m.SettingsView })));
+const PreImportModal = lazy(() => import('./components/modals/PreImportModal').then(m => ({ default: m.PreImportModal })));
+const DeleteConfirmModal = lazy(() => import('./components/modals/DeleteConfirmModal').then(m => ({ default: m.DeleteConfirmModal })));
+const AuthProfileModal = lazy(() => import('./components/modals/AuthProfileModal').then(m => ({ default: m.AuthProfileModal })));
+const AccountsModal = lazy(() => import('./components/modals/AccountsModal').then(m => ({ default: m.AccountsModal })));
+const ForceUpdateModal = lazy(() => import('./components/modals/ForceUpdateModal').then(m => ({ default: m.ForceUpdateModal })));
+const DeviceBlockedModal = lazy(() => import('./components/modals/DeviceBlockedModal').then(m => ({ default: m.DeviceBlockedModal })));
+const LicenseGateModal = lazy(() => import('./components/modals/LicenseGateModal').then(m => ({ default: m.LicenseGateModal })));
+const MandatoryAuthGateModal = lazy(() => import('./components/modals/MandatoryAuthGateModal').then(m => ({ default: m.MandatoryAuthGateModal })));
+const MobileApp = lazy(() => import('./mobile/MobileApp').then(m => ({ default: m.MobileApp })));
+const MobileAuthScreen = lazy(() => import('./mobile/components/MobileAuthScreen').then(m => ({ default: m.MobileAuthScreen })));
 
 import {
   Chart as ChartJS,
@@ -60,13 +61,90 @@ export default function App() {
 
   useEffect(() => {
     const handleResize = () => {
-      if (window.innerWidth <= 768) {
-        setIsMobileMode(true);
-      }
+      setIsMobileMode(window.innerWidth <= 768);
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
+
+  const renderSharedModals = () => (
+    <Suspense fallback={null}>
+      {state.showAuthModal && (
+        <AuthProfileModal
+          isOpen={state.showAuthModal}
+          onClose={() => state.setShowAuthModal(false)}
+          onToast={state.showToast}
+          dailyStatsMap={state.dailyStatsMap}
+          userProfile={state.userProfile}
+          onProfileUpdated={state.handleAuthenticatedUser}
+          onSignOut={() => state.handleAuthenticatedUser(null)}
+          activeAccountId={state.activeAccountId}
+        />
+      )}
+
+      {state.showAccountsModal && (
+        <AccountsModal
+          isOpen={state.showAccountsModal}
+          onClose={() => state.setShowAccountsModal(false)}
+          accounts={state.accounts}
+          activeAccountId={state.activeAccountId}
+          onSwitchAccount={state.handleSwitchAccount}
+          onCreateAccount={state.handleCreateAccount}
+          onUpdateAccount={state.handleUpdateAccount}
+          onDeleteAccount={state.handleDeleteAccount}
+        />
+      )}
+
+      {state.showPreImportModal && (
+        <PreImportModal
+          isOpen={state.showPreImportModal}
+          report={state.preImportReport}
+          selectedDate={state.selectedDate}
+          onClose={() => state.setShowPreImportModal(false)}
+          onConfirm={state.handleConfirmImport}
+        />
+      )}
+
+      {Boolean(state.deleteConfirmationDate) && (
+        <DeleteConfirmModal
+          isOpen={!!state.deleteConfirmationDate}
+          date={state.deleteConfirmationDate}
+          onClose={() => state.setDeleteConfirmationDate(null)}
+          onConfirm={state.handleConfirmDeleteLog}
+        />
+      )}
+
+      {Boolean(state.versionStatus?.forceUpdate) && (
+        <ForceUpdateModal versionStatus={state.versionStatus} />
+      )}
+
+      {Boolean(state.hubBlockStatus?.isBlocked) && (
+        <DeviceBlockedModal
+          blockStatus={state.hubBlockStatus}
+          isRechecking={state.isRecheckingBlock}
+          onRecheck={state.handleRecheckHubAccess}
+        />
+      )}
+
+      {(!state.userProfile || !state.userProfile.id) && (
+        <MandatoryAuthGateModal
+          isOpen={!state.userProfile || !state.userProfile.id}
+          onAuthenticated={state.handleAuthenticatedUser}
+          onToast={state.showToast}
+        />
+      )}
+
+      {state.showLicenseModal && (
+        <LicenseGateModal
+          isOpen={state.showLicenseModal}
+          licenseCheck={state.licenseCheck}
+          userProfile={state.userProfile}
+          onLicenseActivated={state.handleRecheckLicense}
+          onClose={() => state.setShowLicenseModal(false)}
+        />
+      )}
+    </Suspense>
+  );
 
   // Render isolated Mobile Quick-Check App on mobile viewports
   if (isMobileMode) {
@@ -83,12 +161,14 @@ export default function App() {
               </div>
             </div>
           )}
-          <MobileAuthScreen
-            onLoginSuccess={(profile) => {
-              state.setUserProfile(profile);
-            }}
-            onToast={state.showToast}
-          />
+          <Suspense fallback={<div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>Loading...</div>}>
+            <MobileAuthScreen
+              onLoginSuccess={(profile) => {
+                state.setUserProfile(profile);
+              }}
+              onToast={state.showToast}
+            />
+          </Suspense>
         </>
       );
     }
@@ -106,67 +186,57 @@ export default function App() {
           </div>
         )}
 
-        <MobileApp
-          sessionDate={state.sessionDate}
-          setSessionDate={state.setSessionDate}
-          singleSessionAnalytics={state.singleSessionAnalytics}
-          dailyStatsMap={state.dailyStatsMap}
-          timezone={state.timezone}
-          onTimezoneChange={state.handleTimezoneChange}
-          userProfile={state.userProfile}
-          onOpenAuthModal={() => state.setShowAuthModal(true)}
-          syncState={state.syncState}
-          settings={state.settings}
-          onSaveSettings={state.handleSaveSettings}
-          activeBroadcast={state.activeBroadcast}
-          onDismissBroadcast={state.handleDismissBroadcast}
-          accounts={state.accounts}
-          activeAccountId={state.activeAccountId}
-          activeAccount={state.activeAccount}
-          onSwitchAccount={state.handleSwitchAccount}
-          onOpenAccountsModal={() => state.setShowAccountsModal(true)}
-        />
+        {/* Lightbox Modal Image Overlay */}
+        {state.activeLightboxImg && (
+          <div className="lightbox-modal" onClick={() => state.setActiveLightboxImg(null)}>
+            <div className="lightbox-content" onClick={(e) => e.stopPropagation()}>
+              <button className="lightbox-close-btn" onClick={() => state.setActiveLightboxImg(null)}>
+                <X size={18} />
+              </button>
+              <img src={state.activeLightboxImg} alt="Enlarged Session Screenshot" />
+            </div>
+          </div>
+        )}
 
-        {/* Global Auth Modal */}
-        <AuthProfileModal
-          isOpen={state.showAuthModal}
-          onClose={() => state.setShowAuthModal(false)}
-          onToast={state.showToast}
-          dailyStatsMap={state.dailyStatsMap}
-          userProfile={state.userProfile}
-          onProfileUpdated={state.handleAuthenticatedUser}
-          onSignOut={() => state.handleAuthenticatedUser(null)}
-          activeAccountId={state.activeAccountId}
-        />
+        <Suspense fallback={<div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>Loading...</div>}>
+          <MobileApp
+            sessionDate={state.sessionDate}
+            setSessionDate={state.setSessionDate}
+            singleSessionAnalytics={state.singleSessionAnalytics}
+            isLoadingSession={state.isLoadingSession}
+            dailyStatsMap={state.dailyStatsMap}
+            dashboardMonthFilter={state.dashboardMonthFilter}
+            setDashboardMonthFilter={state.setDashboardMonthFilter}
+            availableMonths={state.availableMonths}
+            handlePrevMonth={state.handlePrevMonth}
+            handleNextMonth={state.handleNextMonth}
+            filteredDashboardAnalytics={state.filteredDashboardAnalytics}
+            globalECNAnalytics={state.globalECNAnalytics}
+            sessionScreenshots={state.sessionScreenshots}
+            onOpenLightbox={(img) => state.setActiveLightboxImg(img)}
+            archivedJournalNote={state.archivedJournalNote}
+            timezone={state.timezone}
+            onTimezoneChange={state.handleTimezoneChange}
+            userProfile={state.userProfile}
+            onOpenAuthModal={() => state.setShowAuthModal(true)}
+            syncState={state.syncState}
+            settings={state.settings}
+            onSaveSettings={state.handleSaveSettings}
+            activeBroadcast={state.activeBroadcast}
+            onDismissBroadcast={state.handleDismissBroadcast}
+            accounts={state.accounts}
+            activeAccountId={state.activeAccountId}
+            activeAccount={state.activeAccount}
+            onSwitchAccount={state.handleSwitchAccount}
+            onOpenAccountsModal={() => state.setShowAccountsModal(true)}
+            licenseCheck={state.licenseCheck}
+            onOpenLicenseModal={() => state.setShowLicenseModal(true)}
+            workstationId={state.workstationId}
+            onToast={state.showToast}
+          />
+        </Suspense>
 
-        {/* Mobile Accounts Modal */}
-        <AccountsModal
-          isOpen={state.showAccountsModal}
-          onClose={() => state.setShowAccountsModal(false)}
-          accounts={state.accounts}
-          activeAccountId={state.activeAccountId}
-          onSwitchAccount={state.handleSwitchAccount}
-          onCreateAccount={state.handleCreateAccount}
-          onUpdateAccount={state.handleUpdateAccount}
-          onDeleteAccount={state.handleDeleteAccount}
-        />
-
-        {/* 7-Day Hard Expiry & Force Update Modal */}
-        <ForceUpdateModal versionStatus={state.versionStatus} />
-
-        {/* Mandatory User Account Authentication Gate */}
-        <MandatoryAuthGateModal
-          isOpen={!state.userProfile || !state.userProfile.id}
-          onAuthenticated={state.handleAuthenticatedUser}
-          onToast={state.showToast}
-        />
-
-        {/* Cloud Licensing & Device Lock Gate */}
-        <LicenseGateModal
-          licenseCheck={state.licenseCheck}
-          userProfile={state.userProfile}
-          onLicenseActivated={state.handleRecheckLicense}
-        />
+        {renderSharedModals()}
       </>
     );
   }
@@ -231,8 +301,18 @@ export default function App() {
           onOpenAccountsModal={() => state.setShowAccountsModal(true)}
         />
 
-        {/* View Router Protected with Error Boundary */}
+        {/* View Router Protected with Error Boundary + Lazy View Suspense */}
         <ErrorBoundary resetKey={state.currentView} onReset={() => state.setCurrentView('dashboard')}>
+          <Suspense
+            fallback={
+              <div className="card view-skeleton-fallback">
+                <div className="skeleton-line" style={{ width: '32%', height: '20px' }} />
+                <div className="skeleton-line" style={{ width: '100%', height: '120px', marginTop: '14px' }} />
+                <div className="skeleton-line" style={{ width: '100%', height: '220px', marginTop: '14px' }} />
+              </div>
+            }
+          >
+            <div className="view-fade-enter" key={state.currentView}>
           {state.currentView === 'singleSession' && (
             <SingleSessionView
               sessionDate={state.sessionDate}
@@ -318,6 +398,7 @@ export default function App() {
               selectedHeatmapYear={state.selectedHeatmapYear}
               setSelectedHeatmapYear={state.setSelectedHeatmapYear}
               availableYears={state.availableYears}
+              settings={state.settings}
               onSelectDate={(date) => {
                 state.setSessionDate(date);
                 state.setCurrentView('singleSession');
@@ -380,74 +461,11 @@ export default function App() {
               workstationId={state.workstationId}
             />
           )}
+            </div>
+          </Suspense>
         </ErrorBoundary>
 
-        {/* USER PROFILE & CROSS-DEVICE AUTH MODAL */}
-        <AuthProfileModal
-          isOpen={state.showAuthModal}
-          onClose={() => state.setShowAuthModal(false)}
-          onToast={state.showToast}
-          dailyStatsMap={state.dailyStatsMap}
-          userProfile={state.userProfile}
-          onProfileUpdated={state.handleAuthenticatedUser}
-          onSignOut={() => state.handleAuthenticatedUser(null)}
-          activeAccountId={state.activeAccountId}
-        />
-
-        {/* TRADING ACCOUNTS MODAL */}
-        <AccountsModal
-          isOpen={state.showAccountsModal}
-          onClose={() => state.setShowAccountsModal(false)}
-          accounts={state.accounts}
-          activeAccountId={state.activeAccountId}
-          onSwitchAccount={state.handleSwitchAccount}
-          onCreateAccount={state.handleCreateAccount}
-          onUpdateAccount={state.handleUpdateAccount}
-          onDeleteAccount={state.handleDeleteAccount}
-        />
-
-        {/* REVIEW & CONFIRM IMPORT MODAL */}
-        <PreImportModal
-          isOpen={state.showPreImportModal}
-          report={state.preImportReport}
-          selectedDate={state.selectedDate}
-          onClose={() => state.setShowPreImportModal(false)}
-          onConfirm={state.handleConfirmImport}
-        />
-
-        {/* IN-APP DELETE SESSION CONFIRMATION MODAL */}
-        <DeleteConfirmModal
-          isOpen={!!state.deleteConfirmationDate}
-          date={state.deleteConfirmationDate}
-          onClose={() => state.setDeleteConfirmationDate(null)}
-          onConfirm={state.handleConfirmDeleteLog}
-        />
-
-        {/* 30-DAY LICENSING-GATED EXPIRY & MANDATORY FORCE UPDATE MODAL */}
-        <ForceUpdateModal versionStatus={state.versionStatus} />
-
-        {/* HUB WORKSTATION / APP BLOCKING GATE */}
-        <DeviceBlockedModal
-          blockStatus={state.hubBlockStatus}
-          isRechecking={state.isRecheckingBlock}
-          onRecheck={state.handleRecheckHubAccess}
-        />
-
-        {/* MANDATORY USER ACCOUNT AUTHENTICATION GATE */}
-        <MandatoryAuthGateModal
-          isOpen={!state.userProfile || !state.userProfile.id}
-          onAuthenticated={state.handleAuthenticatedUser}
-          onToast={state.showToast}
-        />
-
-        {/* CRYPTOGRAPHIC CLOUD LICENSING & ACTIVATION GATE */}
-        <LicenseGateModal
-          isOpen={state.showLicenseModal}
-          licenseCheck={state.licenseCheck}
-          userProfile={state.userProfile}
-          onLicenseActivated={state.handleRecheckLicense}
-          onClose={() => state.setShowLicenseModal(false)}
-        />
+        {renderSharedModals()}
       </div>
     </div>
   );

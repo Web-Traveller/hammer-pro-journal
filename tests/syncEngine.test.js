@@ -359,3 +359,49 @@ describe('multi-account isolation', () => {
     expect(hashA.rows.snapshot_hash).not.toBe(hashB.rows.snapshot_hash);
   });
 });
+
+describe('45-day cold archive summary tiering', () => {
+  it('pulls summary numbers without downloading raw R2 logs for 45+ day old sessions', async () => {
+    const hotDate = '2026-12-20';
+    const coldDate = '2026-08-01'; // >45 days older than hotDate
+
+    mocks.diskByAccount.default = {};
+    mocks.accountHashes.default = 'stale';
+    mocks.rawLogsCloud[`default/${hotDate}`] = 'hot-raw-log';
+    mocks.rawLogsCloud[`default/${coldDate}`] = 'cold-raw-log-should-not-download';
+
+    mocks.cloudSnapshots.default = {
+      updatedAt: new Date().toISOString(),
+      sessions: {
+        [hotDate]: {
+          pnl: 150, grossPnl: 160, netPnl: 150, fees: 10, winRate: 60, totalOrders: 10, roundTripShares: 1000,
+          r2LogKey: `users/u/default/logs/${hotDate}.txt`, contentHash: await computeContentHash('hot-raw-log'),
+        },
+        [coldDate]: {
+          pnl: 420.5, grossPnl: 440.5, netPnl: 420.5, fees: 20, winRate: 75, totalOrders: 16, roundTripShares: 2400,
+          r2LogKey: `users/u/default/logs/${coldDate}.txt`, contentHash: 'cold-hash',
+          stockBreakdown: [{ symbol: 'NVDA', pnl: 440.5, roundTripShares: 2400, tradesCount: 16, winRate: 75 }],
+        },
+      },
+      deletedSessions: {},
+    };
+
+    const res = await executeTwoTierSync({}, { force: true }, 'default');
+
+    // Hot session raw log downloaded; cold session raw log SKIPPED
+    expect(r2.downloadRawLogFromCloud).toHaveBeenCalledWith('user-1', 'default', hotDate);
+    expect(r2.downloadRawLogFromCloud).not.toHaveBeenCalledWith('user-1', 'default', coldDate);
+    expect(res.syncedLogs[hotDate]).toBe('hot-raw-log');
+    expect(res.syncedLogs[coldDate]).toBeUndefined();
+
+    // Cold session summary raw numbers populated and preserved in pushed snapshot
+    expect(res.syncedSummaries[coldDate]).toBeDefined();
+    expect(res.syncedSummaries[coldDate].isSummaryOnly).toBe(true);
+    expect(res.syncedSummaries[coldDate].grossPnl).toBe(440.5);
+    expect(res.syncedSummaries[coldDate].netPnl).toBe(420.5);
+
+    const pushedSnap = mocks.snapshots[mocks.snapshots.length - 1].payload;
+    expect(pushedSnap.sessions[coldDate]).toBeDefined();
+    expect(pushedSnap.sessions[coldDate].grossPnl).toBe(440.5);
+  });
+});
